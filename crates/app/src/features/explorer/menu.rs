@@ -16,6 +16,8 @@ enum FolderAction {
     Agent,
     Terminal,
     Pin,
+    NewFolder,
+    Rename,
 }
 
 impl ExplorerView {
@@ -50,6 +52,7 @@ impl ExplorerView {
             return;
         };
         let remote = self.remote.is_some();
+        let renameable = target.parent().is_some() && target.file_name().is_some();
         let pinned = self.is_pinned(&target);
         let weak = cx.entity().downgrade();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
@@ -83,8 +86,27 @@ impl ExplorerView {
                     },
                     FolderAction::Pin,
                 ),
+                (
+                    "explorer-menu-new-folder",
+                    "explorer.new_folder_here",
+                    FolderAction::NewFolder,
+                ),
+                (
+                    "explorer-menu-rename",
+                    "explorer.rename_folder",
+                    FolderAction::Rename,
+                ),
             ] {
-                if remote && matches!(action, FolderAction::Terminal | FolderAction::Pin) {
+                if (remote
+                    && matches!(
+                        action,
+                        FolderAction::Terminal
+                            | FolderAction::Pin
+                            | FolderAction::NewFolder
+                            | FolderAction::Rename
+                    ))
+                    || (!renameable && matches!(action, FolderAction::Rename))
+                {
                     continue;
                 }
                 let label = language::text(cx, key);
@@ -109,6 +131,12 @@ impl ExplorerView {
                                     cx.emit(ExplorerEvent::OpenTerminal(target.clone()))
                                 }
                                 FolderAction::Pin => this.toggle_pin(target.clone(), cx),
+                                FolderAction::NewFolder => {
+                                    this.edit_folder(target.clone(), false, window, cx)
+                                }
+                                FolderAction::Rename => {
+                                    this.edit_folder(target.clone(), true, window, cx)
+                                }
                             }
                         });
                     }),

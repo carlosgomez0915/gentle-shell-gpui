@@ -637,6 +637,342 @@ fn remote_folder_menu_keeps_remote_opening_without_local_pins(cx: &mut TestAppCo
     assert!(events.borrow().is_empty());
 }
 
+// T3: exercise the visible editor rather than future mutation methods. These
+// selectors describe the toolbar/menu/editor controls the Sidebar requires.
+fn folder_name(name: &str, cx: &mut VisualTestContext) {
+    assert!(drawn("explorer-folder-name", cx));
+    click("explorer-folder-name", cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input(name);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+/// The toolbar creates in the displayed directory, not its selected child.
+#[gpui_kit::test]
+fn toolbar_new_folder_creates_in_the_current_directory(cx: &mut TestAppContext) {
+    let root = temp("create-toolbar");
+    std::fs::create_dir(root.0.join("selected")).unwrap();
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    assert!(inside(
+        bounds("explorer-new-folder", cx),
+        bounds("explorer-input-row", cx)
+    ));
+    click("explorer-new-folder", cx);
+    folder_name("created", cx);
+    assert!(root.0.join("created").is_dir());
+    assert!(!root.0.join("selected/created").exists());
+    assert!(!drawn("explorer-folder-name", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert!(events.borrow().is_empty());
+    // The refreshed list selects the created folder, ready for Enter.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), root.0.join("created"));
+}
+
+/// New folder here in the menu means the selected folder, even though the
+/// header still displays its parent and another row was initially selected.
+#[gpui_kit::test]
+fn context_new_folder_creates_inside_the_clicked_directory(cx: &mut TestAppContext) {
+    let root = temp("create-menu");
+    for name in ["a", "b"] {
+        std::fs::create_dir(root.0.join(name)).unwrap();
+    }
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    let at = bounds(row(1), cx).center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    assert!(drawn("explorer-folder-menu", cx));
+    click("explorer-menu-new-folder", cx);
+    folder_name("created", cx);
+    assert!(root.0.join("b/created").is_dir());
+    assert!(!root.0.join("a/created").exists());
+    assert!(!root.0.join("created").exists());
+    assert!(!drawn("explorer-folder-name", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert!(events.borrow().is_empty());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), root.0.join("b"));
+    assert_eq!(shown(&view, cx), ["created/"]);
+}
+
+/// F2 renames exactly the selected folder, retaining its contents and its
+/// browsable pin instead of leaving the shortcut pointing at the old path.
+#[gpui_kit::test]
+fn f2_renames_the_selected_folder_and_keeps_its_pin_browsable(cx: &mut TestAppContext) {
+    let root = temp("rename-f2-pin");
+    for name in ["a", "b"] {
+        std::fs::create_dir(root.0.join(name)).unwrap();
+    }
+    std::fs::write(root.0.join("b/keep.txt"), "original").unwrap();
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    cx.simulate_keystrokes("down shift-f10");
+    click("explorer-menu-pin", cx);
+    cx.simulate_keystrokes("f2");
+    folder_name("renamed", cx);
+    assert!(root.0.join("a").is_dir());
+    assert!(!root.0.join("b").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.0.join("renamed/keep.txt")).unwrap(),
+        "original"
+    );
+    assert!(!drawn("explorer-folder-name", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert!(events.borrow().is_empty());
+    click("explorer-pinned-0", cx);
+    assert_eq!(dir(&view, cx), root.0.join("renamed"));
+    assert!(drawn("explorer-pin-current-active", cx));
+    assert!(!drawn("explorer-pinned-1", cx));
+    assert_eq!(shown(&view, cx), ["keep.txt"]);
+    assert!(events.borrow().is_empty());
+}
+
+/// Renaming a directory link moves the link, not its independently pinned target.
+#[cfg(any(unix, windows))]
+#[gpui_kit::test]
+fn renaming_a_directory_link_does_not_move_the_targets_pin(cx: &mut TestAppContext) {
+    let root = temp("rename-link");
+    let target = root.0.join("z-target");
+    let link = root.0.join("a-link");
+    std::fs::create_dir(&target).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+    }
+    let (view, cx) = open(cx, root.0.clone());
+    cx.simulate_keystrokes("down shift-f10");
+    click("explorer-menu-pin", cx);
+    cx.simulate_keystrokes("up f2");
+    folder_name("renamed", cx);
+    assert!(target.is_dir());
+    assert!(!link.exists());
+    assert!(root.0.join("renamed").is_dir());
+    click("explorer-pinned-0", cx);
+    assert_eq!(dir(&view, cx), target);
+}
+
+#[gpui_kit::test]
+fn context_rename_uses_the_clicked_directory_not_the_previous_selection(cx: &mut TestAppContext) {
+    let root = temp("rename-menu");
+    for name in ["a", "b"] {
+        std::fs::create_dir(root.0.join(name)).unwrap();
+        std::fs::write(root.0.join(name).join("keep.txt"), name).unwrap();
+    }
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    let at = bounds(row(1), cx).center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    assert!(drawn("explorer-folder-menu", cx));
+    click("explorer-menu-rename", cx);
+    folder_name("renamed", cx);
+    assert_eq!(
+        std::fs::read_to_string(root.0.join("a/keep.txt")).unwrap(),
+        "a"
+    );
+    assert!(!root.0.join("b").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.0.join("renamed/keep.txt")).unwrap(),
+        "b"
+    );
+    assert!(!drawn("explorer-folder-name", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert!(events.borrow().is_empty());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), root.0.join("renamed"));
+}
+
+#[gpui_kit::test]
+fn backdrop_cannot_close_a_pending_folder_mutation(cx: &mut TestAppContext) {
+    let root = temp("mutation-backdrop");
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    cx.simulate_keystrokes("f2");
+    assert!(drawn("explorer-folder-name", cx));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    cx.simulate_input("renamed");
+    cx.simulate_click(gpui_kit::point(px(1.), px(1.)), Modifiers::none());
+    assert!(events.borrow().is_empty());
+    assert!(drawn("explorer-folder-name", cx));
+    // Dispatch the backdrop action in the same UI turn as submission: the
+    // simulated click helper can otherwise run the background task first.
+    view.update_in(cx, |this, window, cx| {
+        this.submit_folder_edit(window, cx);
+        this.dismiss_from_backdrop(cx);
+    });
+    assert!(events.borrow().is_empty());
+    cx.run_until_parked();
+    assert!(root.0.join("renamed").is_dir());
+    assert!(!root.0.join("source").exists());
+    assert!(events.borrow().is_empty());
+}
+
+/// Both operations must reject invalid names and existing files/directories.
+/// Retry in the same still-visible input proves rejection did not dismiss it.
+fn rejected_folder_names(rename: bool, cx: &mut TestAppContext) {
+    let root = temp(if rename {
+        "reject-rename"
+    } else {
+        "reject-create"
+    });
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    std::fs::write(root.0.join("source/keep.txt"), "source").unwrap();
+    std::fs::create_dir(root.0.join("taken")).unwrap();
+    std::fs::write(root.0.join("taken/keep.txt"), "destination").unwrap();
+    std::fs::write(root.0.join("file.txt"), "file").unwrap();
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    if rename {
+        cx.simulate_keystrokes("f2");
+    } else {
+        cx.simulate_keystrokes("alt-n");
+    }
+    let mut names = vec!["", ".", "..", "bad/name", "bad\\name", "taken", "file.txt"];
+    if cfg!(windows) {
+        names.extend([
+            "bad:name",
+            "bad*name",
+            "bad?name",
+            "bad\"name",
+            "bad<name",
+            "bad>name",
+            "bad|name",
+        ]);
+    }
+    for name in names {
+        folder_name(name, cx);
+        assert!(
+            drawn("explorer-folder-name", cx),
+            "dismissed after {name:?}"
+        );
+        assert!(drawn("explorer-folder-error", cx), "no error for {name:?}");
+        let mut children: Vec<_> = std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        children.sort();
+        assert_eq!(
+            children,
+            ["file.txt", "source", "taken"],
+            "changed by {name:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.0.join("source/keep.txt")).unwrap(),
+            "source"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.0.join("taken/keep.txt")).unwrap(),
+            "destination"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.0.join("file.txt")).unwrap(),
+            "file"
+        );
+        assert_eq!(dir(&view, cx), root.0);
+        assert!(events.borrow().is_empty());
+    }
+    folder_name("valid", cx);
+    assert!(root.0.join("valid").is_dir());
+    assert!(!drawn("explorer-folder-name", cx));
+    assert!(!drawn("explorer-folder-error", cx));
+    assert_eq!(root.0.join("source").exists(), !rename);
+    if rename {
+        assert_eq!(
+            std::fs::read_to_string(root.0.join("valid/keep.txt")).unwrap(),
+            "source"
+        );
+    }
+    assert!(events.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn new_folder_rejects_invalid_names_and_collisions_without_dismissing(cx: &mut TestAppContext) {
+    rejected_folder_names(false, cx);
+}
+
+#[gpui_kit::test]
+fn rename_rejects_invalid_names_and_collisions_without_dismissing(cx: &mut TestAppContext) {
+    rejected_folder_names(true, cx);
+}
+
+/// A remote listing deliberately shares a fixture's real local path. Any
+/// accidental local mutation is observable without ever targeting user data.
+#[gpui_kit::test]
+fn remote_folders_never_offer_or_execute_local_mutations(cx: &mut TestAppContext) {
+    let root = temp("remote-no-mutations");
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    std::fs::write(root.0.join("source/keep.txt"), "untouched").unwrap();
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ExplorerView::remote("test-machine".into(), "Remote".into(), None, window, cx)
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        this.show(
+            root.0.clone(),
+            Ok((
+                vec![gentle_core::explorer::Entry {
+                    name: "source".into(),
+                    is_dir: true,
+                }],
+                HashSet::new(),
+            )),
+            None,
+            window,
+            cx,
+        );
+    });
+    let (events, _subscription) = opening_events(&view, cx);
+    assert!(!drawn("explorer-new-folder", cx));
+    cx.simulate_keystrokes("shift-f10");
+    assert!(drawn("explorer-folder-menu", cx));
+    assert!(!drawn("explorer-menu-new-folder", cx));
+    assert!(!drawn("explorer-menu-rename", cx));
+    cx.simulate_keystrokes("escape");
+    for key in ["f2", "alt-n"] {
+        cx.simulate_keystrokes(key);
+        assert!(!drawn("explorer-folder-name", cx));
+        assert!(events.borrow().is_empty());
+    }
+    let children: Vec<_> = std::fs::read_dir(&root.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(children, [std::ffi::OsString::from("source")]);
+    assert_eq!(
+        std::fs::read_to_string(root.0.join("source/keep.txt")).unwrap(),
+        "untouched"
+    );
+    // Browse-only still includes the existing remote workspace action.
+    cx.simulate_keystrokes("shift-f10");
+    click("explorer-menu-open-agent", cx);
+    assert_eq!(events.take(), [("workspace", root.0.join("source"))]);
+}
+
 /// How wide `text` draws in the crumbs' type at the window's zoom.
 fn crumb_text_width(text: &str, cx: &mut VisualTestContext) -> Pixels {
     let text = text.to_string();
