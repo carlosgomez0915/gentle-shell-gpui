@@ -2257,6 +2257,8 @@
   "explorer.hint_home": "inicio",
   "explorer.hint_terminal": "terminal",
   "explorer.hint_close": "cerrar",
+  "explorer.pin_key": "Alt+P",
+  "explorer.pin_toggle": "fijar/desfijar",
   "explorer.rename_key": "F2",
   "explorer.new_folder_key": "Alt+N",
   "explorer.new_folder": "Nueva carpeta",

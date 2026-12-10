@@ -1604,10 +1604,111 @@ fn footer_places_navigation_keys_and_all_action_keys_in_their_rows(cx: &mut Test
         "explorer-agent",
         "explorer-terminal",
         "explorer-hint-alt-n",
+        "explorer-hint-alt-p",
         "explorer-hint-f2",
     ] {
         assert!(inside(bounds(key, cx), actions), "{key} outside actions");
     }
+}
+
+#[gpui_kit::test]
+fn alt_p_toggles_the_selected_folder_pin_without_navigating_or_opening(cx: &mut TestAppContext) {
+    let root = temp("alt-p-selected");
+    for name in ["a", "b"] {
+        std::fs::create_dir(root.0.join(name)).unwrap();
+    }
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    cx.simulate_keystrokes("down alt-p");
+    assert!(drawn("explorer-pinned-0", cx));
+    assert!(!drawn("explorer-pinned-1", cx));
+    assert!(!drawn("explorer-pin-current-active", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert!(events.borrow().is_empty());
+    // The shortcut targets the selected child, not the displayed parent or
+    // the initially selected sibling. Probing emits only this explicit open.
+    cx.simulate_keystrokes("alt-left");
+    let pinned = dunce::canonicalize(root.0.join("b")).unwrap();
+    assert_eq!(opens(&view, cx), std::slice::from_ref(&pinned));
+    assert_eq!(events.take(), [("workspace", pinned)]);
+    cx.simulate_keystrokes("alt-right alt-p");
+    assert!(!drawn("explorer-pinned-0", cx));
+    assert!(!drawn("explorer-pinned-header", cx));
+    assert!(!drawn("explorer-pin-current-active", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert!(events.borrow().is_empty());
+    // Unpinning preserves the directory cursor as well.
+    assert_eq!(opens(&view, cx), [root.0.join("b")]);
+    assert_eq!(events.take(), [("workspace", root.0.join("b"))]);
+}
+
+#[gpui_kit::test]
+fn alt_p_is_ignored_while_creating_or_renaming_a_folder(cx: &mut TestAppContext) {
+    let root = temp("alt-p-editor");
+    std::fs::create_dir(root.0.join("selected")).unwrap();
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    // Test both pin and unpin being suppressed without relying on Alt+P to
+    // establish the precondition.
+    for pinned in [false, true] {
+        if pinned {
+            cx.simulate_keystrokes("shift-f10");
+            click("explorer-menu-pin", cx);
+        }
+        for editor in ["alt-n", "f2"] {
+            cx.simulate_keystrokes(editor);
+            assert!(drawn("explorer-folder-name", cx));
+            cx.simulate_keystrokes("alt-p");
+            assert!(drawn("explorer-folder-name", cx));
+            assert_eq!(drawn("explorer-pinned-0", cx), pinned);
+            assert!(!drawn("explorer-pin-current-active", cx));
+            assert_eq!(dir(&view, cx), root.0);
+            assert!(events.borrow().is_empty());
+            cx.simulate_keystrokes("escape");
+            assert!(!drawn("explorer-folder-name", cx));
+            assert_eq!(drawn("explorer-pinned-0", cx), pinned);
+            assert_eq!(opens(&view, cx), [root.0.join("selected")]);
+            assert_eq!(events.take(), [("workspace", root.0.join("selected"))]);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn alt_p_does_nothing_in_a_remote_explorer(cx: &mut TestAppContext) {
+    let root = temp("alt-p-remote");
+    std::fs::create_dir(root.0.join("selected")).unwrap();
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ExplorerView::remote("test-machine".into(), "Remote".into(), None, window, cx)
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        this.show(
+            root.0.clone(),
+            Ok((
+                vec![gentle_core::explorer::Entry {
+                    name: "selected".into(),
+                    is_dir: true,
+                }],
+                HashSet::new(),
+            )),
+            None,
+            window,
+            cx,
+        );
+    });
+    let (events, _subscription) = opening_events(&view, cx);
+    for _ in 0..2 {
+        cx.simulate_keystrokes("alt-p");
+        assert!(!drawn("explorer-pinned-0", cx));
+        assert!(!drawn("explorer-pinned-header", cx));
+        assert!(!drawn("explorer-pin-current", cx));
+        assert_eq!(dir(&view, cx), root.0);
+        assert_eq!(shown(&view, cx), ["selected/"]);
+        assert!(events.borrow().is_empty());
+    }
+    assert_eq!(opens(&view, cx), [root.0.join("selected")]);
+    assert_eq!(events.take(), [("workspace", root.0.join("selected"))]);
 }
 
 /// How wide `text` draws in the crumbs' type at the window's zoom.
