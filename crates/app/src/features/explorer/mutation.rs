@@ -19,7 +19,11 @@ impl ExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.remote.is_some() || self.editor.is_some() || target.as_os_str().is_empty() {
+        if self.pick
+            || self.remote.is_some()
+            || self.editor.is_some()
+            || target.as_os_str().is_empty()
+        {
             return;
         }
         let (parent, value) = if rename {

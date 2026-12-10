@@ -1409,7 +1409,7 @@ impl Render for ExplorerView {
                             .text_size(rems(14. / 16.))
                             .child(Input::new(&self.filter).appearance(false)),
                     )
-                    .when(self.remote.is_none(), |row| {
+                    .when(self.remote.is_none() && !pick, |row| {
                         row.child(
                             ActionButton::new("explorer-new-folder")
                                 .ghost()
@@ -1566,7 +1566,7 @@ impl Render for ExplorerView {
                                     crate::shared::language::text(cx, "explorer.shortcuts"),
                                 )
                             }))
-                            .chain(remote.is_none().then(|| {
+                            .chain((remote.is_none() && !pick).then(|| {
                                 ui::hint(
                                     [ui::kbd(crate::shared::language::text(
                                         cx,
@@ -1575,7 +1575,7 @@ impl Render for ExplorerView {
                                     crate::shared::language::text(cx, "explorer.rename_folder"),
                                 )
                             }))
-                            .chain(remote.is_none().then(|| {
+                            .chain((remote.is_none() && !pick).then(|| {
                                 ui::hint(
                                     [ui::kbd(crate::shared::language::text(
                                         cx,
