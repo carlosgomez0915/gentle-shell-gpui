@@ -1194,6 +1194,136 @@ fn alt_arrows_are_ignored_while_a_folder_editor_is_open(cx: &mut TestAppContext)
     }
 }
 
+/// S9: recent and pinned shortcuts use the same icon/title columns.
+#[gpui_kit::test]
+fn recent_shortcut_icons_and_titles_align_with_pinned_rows(cx: &mut TestAppContext) {
+    let root = temp("recent-icons");
+    for name in ["a", "b", "c"] {
+        std::fs::create_dir(root.0.join(name)).unwrap();
+    }
+    let (view, cx) = open_with(cx, root.0.clone(), vec![root.0.join("b"), root.0.join("c")]);
+    cx.simulate_keystrokes("shift-f10");
+    click("explorer-menu-pin", cx);
+    for rem in [12.8, 16., 24.] {
+        for width in [1920., 560.] {
+            zoom(&view, rem, width, cx);
+            if drawn("explorer-shortcuts-toggle", cx) {
+                click("explorer-shortcuts-toggle", cx);
+            }
+            let pinned = bounds("explorer-pinned-0", cx);
+            let icon = bounds("explorer-pinned-0-icon", cx);
+            let title = bounds("explorer-pinned-0-title", cx);
+            assert!(icon.size.width > px(0.) && icon.size.height > px(0.));
+            assert!(inside(icon, pinned));
+            assert!(inside(title, pinned));
+            assert!(icon.right() <= title.left());
+            for (row, recent_icon, recent_title) in [
+                (
+                    "explorer-recent-0",
+                    "explorer-recent-0-icon",
+                    "explorer-recent-0-title",
+                ),
+                (
+                    "explorer-recent-1",
+                    "explorer-recent-1-icon",
+                    "explorer-recent-1-title",
+                ),
+            ] {
+                let recent = bounds(row, cx);
+                let recent_icon = bounds(recent_icon, cx);
+                let recent_title = bounds(recent_title, cx);
+                assert!(recent_icon.size.width > px(0.) && recent_icon.size.height > px(0.));
+                assert!(inside(recent_icon, recent));
+                assert!(inside(recent_title, recent));
+                assert!(recent_icon.right() <= recent_title.left());
+                assert_eq!(
+                    recent_icon.left(),
+                    icon.left(),
+                    "icon at {rem} rem, {width} wide"
+                );
+                assert_eq!(
+                    recent_title.left(),
+                    title.left(),
+                    "title at {rem} rem, {width} wide"
+                );
+            }
+            if drawn("explorer-shortcuts-drawer", cx) {
+                cx.simulate_keystrokes("escape");
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn footer_groups_navigation_above_actions_and_keeps_escape_right_at_any_zoom(
+    cx: &mut TestAppContext,
+) {
+    let root = temp("footer-two-rows");
+    std::fs::create_dir(root.0.join("recent")).unwrap();
+    let (view, cx) = open_with(cx, root.0.clone(), vec![root.0.join("recent")]);
+    for (rem, width) in [
+        (24., 1920.),
+        (24., 800.),
+        (16., 560.),
+        (16., 1920.),
+        (12.8, 1920.),
+    ] {
+        zoom(&view, rem, width, cx);
+        let panel = bounds("explorer", cx);
+        let navigation = bounds("explorer-hints-navigation", cx);
+        let actions = bounds("explorer-hints-actions", cx);
+        let close = bounds("explorer-close", cx);
+        let at = format!("{rem} px rem, {width} px window");
+        assert!(navigation.size.height > px(0.) && actions.size.height > px(0.));
+        assert!(navigation.bottom() <= actions.top(), "rows overlap at {at}");
+        assert!(inside(navigation, panel), "navigation clipped at {at}");
+        assert!(inside(actions, panel), "actions clipped at {at}");
+        assert!(
+            inside(close, panel) && close.right() <= px(width),
+            "Esc clipped at {at}"
+        );
+        assert!(
+            close.right() >= navigation.right(),
+            "Esc left of navigation at {at}"
+        );
+        assert!(
+            close.right() >= actions.right(),
+            "Esc left of actions at {at}"
+        );
+    }
+}
+
+/// At a wide layout every named shortcut belongs to its semantic row;
+/// narrower layouts may drop secondary hints, but never Escape.
+#[gpui_kit::test]
+fn footer_places_navigation_keys_and_all_action_keys_in_their_rows(cx: &mut TestAppContext) {
+    let root = temp("footer-hint-groups");
+    std::fs::create_dir(root.0.join("recent")).unwrap();
+    let (view, cx) = open_with(cx, root.0.clone(), vec![root.0.join("recent")]);
+    zoom(&view, 16., 1920., cx);
+    let navigation = bounds("explorer-hints-navigation", cx);
+    let actions = bounds("explorer-hints-actions", cx);
+    for key in [
+        "explorer-hint-enter",
+        "explorer-hint-parent",
+        "explorer-hint-home",
+        "explorer-hint-focus-panes",
+    ] {
+        assert!(
+            inside(bounds(key, cx), navigation),
+            "{key} outside navigation"
+        );
+    }
+    for key in [
+        "explorer-agent",
+        "explorer-terminal",
+        "explorer-hint-alt-n",
+        "explorer-hint-f2",
+    ] {
+        assert!(inside(bounds(key, cx), actions), "{key} outside actions");
+    }
+}
+
 /// How wide `text` draws in the crumbs' type at the window's zoom.
 fn crumb_text_width(text: &str, cx: &mut VisualTestContext) -> Pixels {
     let text = text.to_string();

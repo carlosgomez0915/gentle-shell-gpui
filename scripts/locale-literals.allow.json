@@ -92,26 +92,6 @@
       "literal": "Open here"
     },
     {
-      "file": "crates/app/src/features/explorer/mod.rs",
-      "literal": "enter"
-    },
-    {
-      "file": "crates/app/src/features/explorer/mod.rs",
-      "literal": "parent"
-    },
-    {
-      "file": "crates/app/src/features/explorer/mod.rs",
-      "literal": "home"
-    },
-    {
-      "file": "crates/app/src/features/explorer/mod.rs",
-      "literal": "terminal"
-    },
-    {
-      "file": "crates/app/src/features/explorer/mod.rs",
-      "literal": "close"
-    },
-    {
       "file": "crates/app/src/features/genui/html.rs",
       "literal": "Open"
     },

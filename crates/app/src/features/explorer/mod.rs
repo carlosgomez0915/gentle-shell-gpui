@@ -916,19 +916,35 @@ impl ExplorerView {
         }))
         .tooltip(move |window, cx| ui::tooltip(full.clone()).build(window, cx))
         .child(
-            Icon::new(if pinned {
-                IconName::Pin
-            } else {
-                IconName::FolderClock
-            })
-            .small()
-            .text_color(ui::accent()),
+            div()
+                .debug_selector(move || format!("{id}-{i}-icon"))
+                .flex_none()
+                .child(
+                    Icon::new(if pinned {
+                        IconName::Pin
+                    } else {
+                        IconName::FolderClock
+                    })
+                    .small()
+                    .text_color(if pinned {
+                        ui::accent()
+                    } else {
+                        ui::muted()
+                    }),
+                ),
         )
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().truncate().text_sm().text_color(ui::fg()).child(name))
+                .child(
+                    div()
+                        .debug_selector(move || format!("{id}-{i}-title"))
+                        .truncate()
+                        .text_sm()
+                        .text_color(ui::fg())
+                        .child(name),
+                )
                 .child(
                     div()
                         .truncate()
@@ -1502,88 +1518,146 @@ impl Render for ExplorerView {
             )
             .child(
                 h_flex()
-                    .h(rems(44. / 16.))
                     .flex_none()
+                    .min_w_0()
                     .px_4()
+                    .py_3()
                     .gap_4()
                     .border_t_1()
                     .border_color(ui::border())
                     .child(
-                        ui::hint_row(
-                            [
-                                ui::hint([ui::kbd("↵")], "enter"),
-                                ui::hint([ui::kbd("-")], "parent"),
-                                ui::hint([ui::kbd("~")], "home"),
-                                ui::hint(
-                                    [ui::key_button("explorer-agent", format!("{secondary} ↵"))
+                        v_flex()
+                            .debug_selector(|| "explorer-hints".into())
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(
+                                ui::hint_row(
+                                    [
+                                        ui::hint(
+                                            [ui::kbd("↵")],
+                                            crate::shared::language::text(
+                                                cx,
+                                                "explorer.hint_enter",
+                                            ),
+                                        )
+                                        .debug_selector(|| "explorer-hint-enter".into()),
+                                        ui::hint(
+                                            [ui::kbd("-")],
+                                            crate::shared::language::text(
+                                                cx,
+                                                "explorer.hint_parent",
+                                            ),
+                                        )
+                                        .debug_selector(|| "explorer-hint-parent".into()),
+                                        ui::hint(
+                                            [ui::kbd("~")],
+                                            crate::shared::language::text(cx, "explorer.hint_home"),
+                                        )
+                                        .debug_selector(|| "explorer-hint-home".into()),
+                                    ]
+                                    .into_iter()
+                                    .chain((self.shortcut_count() > 0).then(|| {
+                                        ui::hint(
+                                            [ui::kbd(crate::shared::language::text(
+                                                cx,
+                                                "explorer.focus_panes_key",
+                                            ))],
+                                            crate::shared::language::text(
+                                                cx,
+                                                "explorer.focus_panes",
+                                            ),
+                                        )
+                                        .debug_selector(|| "explorer-hint-focus-panes".into())
+                                    }))
+                                    .chain(
+                                        (remote.is_none()
+                                            && matches!(self.backend, Backend::Wsl { .. }))
+                                        .then(|| {
+                                            ui::hint(
+                                                [ui::kbd(crate::shared::language::text(
+                                                    cx,
+                                                    "explorer.switch_tree_key",
+                                                ))],
+                                                crate::shared::language::text(
+                                                    cx,
+                                                    "explorer.switch_tree",
+                                                ),
+                                            )
+                                        }),
+                                    ),
+                                )
+                                .flex_none()
+                                .gap_2()
+                                .debug_selector(|| "explorer-hints-navigation".into()),
+                            )
+                            .child(
+                                ui::hint_row(
+                                    std::iter::once(ui::hint(
+                                        [ui::key_button(
+                                            "explorer-agent",
+                                            format!("{secondary} ↵"),
+                                        )
                                         .debug_selector(|| "explorer-agent".into())
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.open_agent(cx)),
                                         )],
-                                    "Gentle Shell",
-                                ),
-                                ui::hint(
-                                    [ui::key_button("explorer-terminal", format!("{alt} ↵"))
-                                        .debug_selector(|| "explorer-terminal".into())
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.open_terminal(cx)),
-                                        )],
-                                    "terminal",
-                                ),
-                            ]
-                            .into_iter()
-                            .take(if remote.is_some() { 4 } else { 5 })
-                            .chain((self.shortcut_count() > 0).then(|| {
-                                ui::hint(
-                                    [ui::kbd(crate::shared::language::text(
-                                        cx,
-                                        "explorer.focus_panes_key",
-                                    ))],
-                                    crate::shared::language::text(cx, "explorer.focus_panes"),
-                                )
-                            }))
-                            .chain(remote.is_none().then(|| {
-                                ui::hint(
-                                    [ui::kbd(crate::shared::language::text(
-                                        cx,
-                                        "explorer.rename_key",
-                                    ))],
-                                    crate::shared::language::text(cx, "explorer.rename_folder"),
-                                )
-                            }))
-                            .chain(remote.is_none().then(|| {
-                                ui::hint(
-                                    [ui::kbd(crate::shared::language::text(
-                                        cx,
-                                        "explorer.new_folder_key",
-                                    ))],
-                                    crate::shared::language::text(cx, "explorer.new_folder"),
-                                )
-                            }))
-                            .chain(std::iter::once(ui::hint(
-                                [ui::kbd(crate::shared::language::text(
-                                    cx,
-                                    "explorer.actions_key",
-                                ))],
-                                crate::shared::language::text(cx, "explorer.actions"),
-                            )))
-                            .chain(
-                                (remote.is_none() && matches!(self.backend, Backend::Wsl { .. }))
-                                    .then(|| {
+                                        "Gentle Shell",
+                                    ))
+                                    .chain(remote.is_none().then(|| {
+                                        ui::hint(
+                                            [ui::key_button(
+                                                "explorer-terminal",
+                                                format!("{alt} ↵"),
+                                            )
+                                            .debug_selector(|| "explorer-terminal".into())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_terminal(cx)
+                                            }))],
+                                            crate::shared::language::text(
+                                                cx,
+                                                "explorer.hint_terminal",
+                                            ),
+                                        )
+                                    }))
+                                    .chain(remote.is_none().then(|| {
                                         ui::hint(
                                             [ui::kbd(crate::shared::language::text(
                                                 cx,
-                                                "explorer.switch_tree_key",
+                                                "explorer.new_folder_key",
                                             ))],
                                             crate::shared::language::text(
                                                 cx,
-                                                "explorer.switch_tree",
+                                                "explorer.new_folder",
                                             ),
                                         )
-                                    }),
+                                        .debug_selector(|| "explorer-hint-alt-n".into())
+                                    }))
+                                    .chain(remote.is_none().then(|| {
+                                        ui::hint(
+                                            [ui::kbd(crate::shared::language::text(
+                                                cx,
+                                                "explorer.rename_key",
+                                            ))],
+                                            crate::shared::language::text(
+                                                cx,
+                                                "explorer.rename_folder",
+                                            ),
+                                        )
+                                        .debug_selector(|| "explorer-hint-f2".into())
+                                    }))
+                                    .chain(std::iter::once(ui::hint(
+                                        [ui::kbd(crate::shared::language::text(
+                                            cx,
+                                            "explorer.actions_key",
+                                        ))],
+                                        crate::shared::language::text(cx, "explorer.actions"),
+                                    ))),
+                                )
+                                .flex_none()
+                                .gap_2()
+                                .debug_selector(|| "explorer-hints-actions".into()),
                             ),
-                        )
-                        .debug_selector(|| "explorer-hints".into()),
                     )
                     .child(ui::hint(
                         [ui::key_button("explorer-close", "esc")
@@ -1595,7 +1669,7 @@ impl Render for ExplorerView {
                                     this.dismiss_from_backdrop(cx);
                                 }
                             }))],
-                        "close",
+                        crate::shared::language::text(cx, "explorer.hint_close"),
                     )),
             )
             .children(self.render_folder_editor(cx));
