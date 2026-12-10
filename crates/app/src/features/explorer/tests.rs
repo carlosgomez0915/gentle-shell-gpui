@@ -730,7 +730,8 @@ fn f2_renames_the_selected_folder_and_keeps_its_pin_browsable(cx: &mut TestAppCo
     assert_eq!(dir(&view, cx), root.0);
     assert!(events.borrow().is_empty());
     click("explorer-pinned-0", cx);
-    assert_eq!(dir(&view, cx), root.0.join("renamed"));
+    let expected = dunce::canonicalize(root.0.join("renamed")).unwrap();
+    assert_eq!(dir(&view, cx), expected);
     assert!(drawn("explorer-pin-current-active", cx));
     assert!(!drawn("explorer-pinned-1", cx));
     assert_eq!(shown(&view, cx), ["keep.txt"]);
@@ -766,7 +767,8 @@ fn renaming_a_directory_link_does_not_move_the_targets_pin(cx: &mut TestAppConte
     assert!(!link.exists());
     assert!(root.0.join("renamed").is_dir());
     click("explorer-pinned-0", cx);
-    assert_eq!(dir(&view, cx), target);
+    let expected = dunce::canonicalize(target).unwrap();
+    assert_eq!(dir(&view, cx), expected);
 }
 
 #[gpui_kit::test]
