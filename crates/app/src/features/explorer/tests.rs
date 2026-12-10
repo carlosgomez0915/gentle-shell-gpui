@@ -8,7 +8,8 @@ use std::rc::Rc;
 
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
 use gpui_kit::{
-    Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, rems, size,
+    Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px, rems,
+    size,
 };
 
 use gentle_core::backend::Backend;
@@ -475,6 +476,164 @@ fn pin_here_toggles_the_displayed_folder_in_the_input_row(cx: &mut TestAppContex
     assert!(!drawn("explorer-pin-current-active", cx));
     assert!(!drawn("explorer-pinned-0", cx));
     assert_eq!(dir(&view, cx), root.0);
+    assert!(events.borrow().is_empty());
+}
+
+/// Shift+F10 acts on the selected folder, even with a different recent
+/// shortcut available. Both menu open actions emit the exact child path.
+#[gpui_kit::test]
+fn selected_folder_menu_opens_workspace_and_terminal_at_that_folder(cx: &mut TestAppContext) {
+    let root = temp("menu-keyboard");
+    project(&root.0);
+    let elsewhere = temp("menu-recent");
+    let (view, cx) = open_with(cx, root.0.clone(), vec![elsewhere.0.clone()]);
+    let (events, _subscription) = opening_events(&view, cx);
+    cx.simulate_input("src");
+    cx.run_until_parked();
+    for (action, kind) in [
+        ("explorer-menu-open-agent", "workspace"),
+        ("explorer-menu-open-terminal", "terminal"),
+    ] {
+        cx.simulate_keystrokes("shift-f10");
+        assert!(drawn("explorer-folder-menu", cx));
+        assert!(events.borrow().is_empty());
+        click(action, cx);
+        assert_eq!(events.take(), [(kind, root.0.join("src"))]);
+        assert_eq!(dir(&view, cx), root.0);
+        assert!(!drawn("explorer-folder-menu", cx));
+    }
+}
+
+/// A pointer menu first selects the row under the pointer, rather than
+/// opening the previously selected row or the directory shown in the header.
+#[gpui_kit::test]
+fn right_click_folder_menu_uses_the_clicked_row(cx: &mut TestAppContext) {
+    let root = temp("menu-pointer");
+    std::fs::create_dir_all(root.0.join("a")).unwrap();
+    std::fs::create_dir_all(root.0.join("b")).unwrap();
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    let at = bounds(row(1), cx).center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    assert!(drawn("explorer-folder-menu", cx));
+    assert!(events.borrow().is_empty());
+    click("explorer-menu-open-agent", cx);
+    assert_eq!(events.take(), [("workspace", root.0.join("b"))]);
+    assert_eq!(dir(&view, cx), root.0);
+}
+
+/// Pin/unpin in the selected folder's menu changes the shortcut shelf, not
+/// the current directory. A pinned row is a real navigation shortcut.
+#[gpui_kit::test]
+fn selected_folder_menu_toggles_a_browsable_pin(cx: &mut TestAppContext) {
+    let root = temp("menu-pin");
+    project(&root.0);
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    cx.simulate_input("src");
+    cx.simulate_keystrokes("shift-f10");
+    assert!(drawn("explorer-folder-menu", cx));
+    click("explorer-menu-pin", cx);
+    assert!(!drawn("explorer-folder-menu", cx));
+    assert!(drawn("explorer-pinned-0", cx));
+    assert!(!drawn("explorer-pinned-1", cx));
+    assert!(!drawn("explorer-pin-current-active", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert!(events.borrow().is_empty());
+    cx.simulate_keystrokes("shift-f10");
+    assert!(drawn("explorer-menu-unpin", cx));
+    click("explorer-menu-unpin", cx);
+    assert!(!drawn("explorer-pinned-0", cx));
+    cx.simulate_keystrokes("shift-f10");
+    click("explorer-menu-pin", cx);
+    click("explorer-pinned-0", cx);
+    assert_eq!(dir(&view, cx), root.0.join("src"));
+    assert!(drawn("explorer-pin-current-active", cx));
+    assert_eq!(shown(&view, cx), ["main.rs"]);
+    assert!(events.borrow().is_empty());
+}
+
+/// WSL is a local host-path shortcut, not a remote-machine namespace. Feed
+/// the listing a distro would return, without starting WSL or touching a share.
+#[gpui_kit::test]
+fn wsl_folder_pin_keeps_its_host_target_and_configured_backend(cx: &mut TestAppContext) {
+    init(cx);
+    let backend = Backend::Wsl {
+        distro: "Ubuntu-24.04".into(),
+    };
+    let root = PathBuf::from(backend.host_path("/home/devel"));
+    let expected = backend.clone();
+    let (view, cx) =
+        cx.add_window_view(|window, cx| ExplorerView::empty(Vec::new(), backend, None, window, cx));
+    view.update_in(cx, |this, window, cx| {
+        this.show(
+            root.clone(),
+            Ok((
+                vec![gentle_core::explorer::Entry {
+                    name: "project".into(),
+                    is_dir: true,
+                }],
+                HashSet::new(),
+            )),
+            None,
+            window,
+            cx,
+        );
+    });
+    let (events, _subscription) = opening_events(&view, cx);
+    cx.simulate_keystrokes("shift-f10");
+    assert!(drawn("explorer-folder-menu", cx));
+    click("explorer-menu-pin", cx);
+    assert!(drawn("explorer-pinned-0", cx));
+    assert!(events.borrow().is_empty());
+    // Pinned shortcuts are first in the shared keyboard shelf.
+    cx.simulate_keystrokes("tab");
+    assert_eq!(opens(&view, cx), [root.join("project")]);
+    view.read_with(cx, |this, _| {
+        assert_eq!(this.backend, expected);
+        assert!(this.remote.is_none());
+        assert_eq!(this.display_path(&root), PathBuf::from("/home/devel"));
+    });
+}
+
+/// Remote paths have no durable namespace in workspace settings. They keep
+/// their existing workspace action and must not acquire local pins/terminals.
+#[gpui_kit::test]
+fn remote_folder_menu_keeps_remote_opening_without_local_pins(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ExplorerView::remote("test-machine".into(), "Remote".into(), None, window, cx)
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        this.show(
+            PathBuf::from("/srv"),
+            Ok((
+                vec![gentle_core::explorer::Entry {
+                    name: "project".into(),
+                    is_dir: true,
+                }],
+                HashSet::new(),
+            )),
+            None,
+            window,
+            cx,
+        );
+    });
+    let (events, _subscription) = opening_events(&view, cx);
+    assert!(!drawn("explorer-pin-current", cx));
+    cx.simulate_keystrokes("shift-f10");
+    assert!(drawn("explorer-folder-menu", cx));
+    assert!(!drawn("explorer-menu-pin", cx));
+    assert!(!drawn("explorer-menu-unpin", cx));
+    assert!(!drawn("explorer-menu-open-terminal", cx));
+    click("explorer-menu-open-agent", cx);
+    assert_eq!(
+        events.take(),
+        [("workspace", PathBuf::from("/srv").join("project"))]
+    );
+    cx.simulate_keystrokes("alt-enter");
     assert!(events.borrow().is_empty());
 }
 

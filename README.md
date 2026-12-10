@@ -119,7 +119,7 @@ One workspace per project, each with its own folder and tabs, saved and restored
 
 - **Tiling panes**: agent, terminal and file panes split like Hyprland's dwindle (`⌘D`), resize like tmux, and move by dragging; every close can be undone (`⌥⌘T`).
 - **Horizontal or vertical tabs**: tabs in the title bar, or a project navigator on the left with pinning, multi-select and an icon rail.
-- **`gsd` from your terminal**: `gsd <folder>` opens a folder as a workspace in the running app; `⌘O` opens an [oil.nvim](https://github.com/stevearc/oil.nvim)-style folder explorer. Pinned and recent folders sit alongside the current directory; in a narrow picker they move under **Shortcuts**, without taking space from the directory list. **Pin here** saves the displayed folder in the app's workspace settings. **Tab** moves to shortcuts. WSL pins retain their host paths; remote machines do not have local pins.
+- **`gsd` from your terminal**: `gsd <folder>` opens a folder as a workspace in the running app; `⌘O` opens an [oil.nvim](https://github.com/stevearc/oil.nvim)-style folder explorer. Pinned and recent folders sit alongside the current directory; in a narrow picker they move under **Shortcuts**, without taking space from the directory list. **Pin here** saves the displayed folder in the app's workspace settings. Right-click a folder or press **Shift+F10** for browse, open workspace, terminal and pin/unpin actions; **Tab** moves to shortcuts. WSL pins retain their host paths; remote machines keep browse/open actions without local pins or terminals.
 - **A leader key**: `⌃Space` then one key splits, focuses, opens tabs or switches workspaces; every shortcut is yours to change in `keymap.json`.
 
 **[Docs →](docs/features.md#your-workspace)**
