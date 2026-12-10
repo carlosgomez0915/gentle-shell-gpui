@@ -692,6 +692,13 @@ impl ExplorerView {
             "n" if m.alt && !m.control && !m.platform => {
                 self.edit_folder(self.dir.clone(), false, window, cx);
             }
+            "p" if m.alt && !m.control && !m.platform => {
+                if (self.shortcuts_focused || self.selected_entry().is_some_and(|e| e.is_dir))
+                    && let Some(target) = self.target()
+                {
+                    self.toggle_pin(target, cx);
+                }
+            }
             "escape" => self.press_escape(window, cx),
             "left" if m.alt && !m.control && !m.platform => {
                 if self.shortcut_count() > 0 {
@@ -1632,6 +1639,19 @@ impl Render for ExplorerView {
                                             ),
                                         )
                                         .debug_selector(|| "explorer-hint-alt-n".into())
+                                    }))
+                                    .chain(remote.is_none().then(|| {
+                                        ui::hint(
+                                            [ui::kbd(crate::shared::language::text(
+                                                cx,
+                                                "explorer.pin_key",
+                                            ))],
+                                            crate::shared::language::text(
+                                                cx,
+                                                "explorer.pin_toggle",
+                                            ),
+                                        )
+                                        .debug_selector(|| "explorer-hint-alt-p".into())
                                     }))
                                     .chain(remote.is_none().then(|| {
                                         ui::hint(
