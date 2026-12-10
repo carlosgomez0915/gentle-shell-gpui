@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
-use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, rems, size};
+use gpui_kit::{
+    Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, rems, size,
+};
 
 use gentle_core::backend::Backend;
 
@@ -413,6 +415,67 @@ fn without_recent_folders_no_header_shows(cx: &mut TestAppContext) {
     let (_view, cx) = open(cx, root.0.clone());
     assert!(!drawn("explorer-recent-header", cx));
     assert!(drawn("explorer-row-0", cx));
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let at = bounds(selector, cx).center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Observe opening/closing, not the implementation's pin-change event.
+type OpeningEvents = Rc<RefCell<Vec<(&'static str, PathBuf)>>>;
+
+fn opening_events(
+    view: &Entity<ExplorerView>,
+    cx: &mut VisualTestContext,
+) -> (OpeningEvents, gpui_kit::Subscription) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let subscription = cx.update(|_, cx| {
+        cx.subscribe(view, move |_, event: &ExplorerEvent, _| {
+            let event = match event {
+                ExplorerEvent::OpenAgent(path) => ("workspace", path.clone()),
+                ExplorerEvent::OpenTerminal(path) => ("terminal", path.clone()),
+                ExplorerEvent::OpenFile(path) => ("file", path.clone()),
+                ExplorerEvent::Close => ("close", PathBuf::new()),
+                _ => return,
+            };
+            seen.borrow_mut().push(event);
+        })
+    });
+    (events, subscription)
+}
+
+/// Pin here means the displayed directory, not the selected child. The
+/// indicated toggle lives beside the input and never opens or closes anything.
+#[gpui_kit::test]
+fn pin_here_toggles_the_displayed_folder_in_the_input_row(cx: &mut TestAppContext) {
+    let root = temp("pin-current");
+    project(&root.0);
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    for (rem, width) in [(12.8, 1920.), (16., 560.), (24., 800.)] {
+        zoom(&view, rem, width, cx);
+        assert!(inside(
+            bounds("explorer-pin-current", cx),
+            bounds("explorer-input-row", cx)
+        ));
+    }
+    assert!(!drawn("explorer-pin-current-active", cx));
+    click("explorer-pin-current", cx);
+    assert!(drawn("explorer-pin-current-active", cx));
+    assert!(!drawn("explorer-pinned-header", cx));
+    assert!(drawn("explorer-shortcuts-toggle", cx));
+    click("explorer-shortcuts-toggle", cx);
+    assert!(drawn("explorer-pinned-header", cx));
+    assert!(drawn("explorer-pinned-0", cx));
+    cx.simulate_keystrokes("escape");
+    click("explorer-pin-current", cx);
+    assert!(!drawn("explorer-pin-current-active", cx));
+    assert!(!drawn("explorer-pinned-0", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert!(events.borrow().is_empty());
 }
 
 /// How wide `text` draws in the crumbs' type at the window's zoom.

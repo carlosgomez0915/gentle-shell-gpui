@@ -685,6 +685,8 @@ pub struct Workspace {
     /// Folders last opened or closed as workspaces (canonical), most recent
     /// first; saved with the workspaces.
     recent_folders: Vec<PathBuf>,
+    /// Durable explorer shortcuts, independent of recent workspaces.
+    pinned_folders: Vec<PathBuf>,
     /// gentle-stream, behind the title bar's ♪ button.
     music: Entity<Music>,
     /// Simulators and emulators, docked at the right or floating.
@@ -902,6 +904,7 @@ impl Workspace {
             tab_list: sidebars::TabList::new(cx),
             closed: Vec::new(),
             recent_folders: saved.recent_folders,
+            pinned_folders: saved.pinned_folders,
             music,
             devices,
             focus: cx.focus_handle(),

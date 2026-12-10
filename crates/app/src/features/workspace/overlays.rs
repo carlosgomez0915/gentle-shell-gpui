@@ -397,11 +397,19 @@ impl Workspace {
         let dir = self.active_cwd(cx);
         let recent = self.recent_folders();
         let backend = crate::features::backend::saved();
-        let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx));
+        let view = cx.new(|cx| {
+            ExplorerView::new(dir, recent, backend, window, cx)
+                .with_pinned_folders(self.pinned_folders.clone())
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,
             |this, _, event: &ExplorerEvent, window, cx| {
+                if let ExplorerEvent::PinnedFoldersChanged(folders) = event {
+                    this.pinned_folders = folders.clone();
+                    this.schedule_save(cx);
+                    return;
+                }
                 this.close_overlay(window, cx);
                 match event {
                     ExplorerEvent::OpenAgent(folder) => {
@@ -419,8 +427,10 @@ impl Workspace {
                     ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
                     // Only another machine's explorer offers it; only a
                     // picking one picks.
-                    ExplorerEvent::ShowInTab(_) | ExplorerEvent::Pick(_) | ExplorerEvent::Close => {
-                    }
+                    ExplorerEvent::ShowInTab(_)
+                    | ExplorerEvent::Pick(_)
+                    | ExplorerEvent::PinnedFoldersChanged(_)
+                    | ExplorerEvent::Close => {}
                 }
             },
         );
