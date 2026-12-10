@@ -321,6 +321,9 @@ pub struct SavedState {
     /// recent first: the explorer's and the palette's recent folders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_folders: Vec<PathBuf>,
+    /// Folder shortcuts, in the order chosen, including unavailable drives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_folders: Vec<PathBuf>,
 }
 
 // Read both spellings independently so a mixed-version file is not rejected
@@ -349,6 +352,8 @@ struct SavedStateOnDisk {
     presentation: Option<LayoutProfiles>,
     #[serde(default)]
     recent_folders: Vec<PathBuf>,
+    #[serde(default)]
+    pinned_folders: Vec<PathBuf>,
 }
 
 impl From<SavedStateOnDisk> for SavedState {
@@ -368,6 +373,7 @@ impl From<SavedStateOnDisk> for SavedState {
             tabs_sidebar_hidden: state.tabs_sidebar_hidden,
             presentation: state.presentation,
             recent_folders: state.recent_folders,
+            pinned_folders: state.pinned_folders,
         }
     }
 }
@@ -395,6 +401,7 @@ impl Default for SavedState {
             tabs_sidebar_hidden: false,
             presentation: None,
             recent_folders: Vec::new(),
+            pinned_folders: Vec::new(),
         }
     }
 }

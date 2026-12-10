@@ -86,6 +86,7 @@ fn sample() -> SavedState {
         sidebar_compact: true,
         tabs_sidebar_hidden: true,
         recent_folders: vec![PathBuf::from("/tmp/deleted"), PathBuf::from("/tmp/project")],
+        pinned_folders: Vec::new(),
     }
 }
 
@@ -108,6 +109,52 @@ fn recent_folders_are_optional() {
     assert_eq!(old.workspaces, state.workspaces);
     let empty = serde_json::to_value(SavedState::default()).unwrap();
     assert!(empty.get("recent_folders").is_none());
+}
+
+/// Folder shortcuts belong to the app's workspace file, independently of
+/// recent workspaces and pinned tabs. WSL shortcuts retain their host paths.
+#[test]
+fn pinned_folders_survive_workspace_file_round_trip() {
+    let dir = std::env::temp_dir().join(format!("gentle-ws-folder-pins-{}", std::process::id()));
+    let path = dir.join("workspaces.json");
+    let pins = serde_json::json!([
+        "/tmp/project/docs",
+        r"\\wsl.localhost\Ubuntu-24.04\home\devel\project",
+        "/tmp/unplugged-drive/project"
+    ]);
+    let mut json = serde_json::to_value(sample()).unwrap();
+    json["pinned_folders"] = pins.clone();
+    let state: SavedState = serde_json::from_value(json).unwrap();
+    save_to(&path, &state).unwrap();
+    let back = load_from(&path).expect("folder pins must not invalidate the workspace file");
+    let stored = serde_json::to_value(&back).unwrap();
+    // Clean up before assertions, including on the expected RED failure.
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(stored["pinned_folders"], pins);
+    assert_eq!(back.workspaces, sample().workspaces);
+    assert_eq!(back.recent_folders, sample().recent_folders);
+    assert_eq!(back.current, sample().current);
+    assert_eq!(back.tab_layout, sample().tab_layout);
+}
+
+/// A pre-pins file still loads unchanged, and an empty optional list does
+/// not add a new setting to an otherwise unchanged file.
+#[test]
+fn pinned_folders_are_optional_for_older_workspace_files() {
+    let legacy = serde_json::to_value(sample()).unwrap();
+    assert!(legacy.get("pinned_folders").is_none());
+    let state: SavedState = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(state, sample());
+    let mut empty = legacy.clone();
+    empty["pinned_folders"] = serde_json::json!([]);
+    let state: SavedState = serde_json::from_value(empty).unwrap();
+    assert_eq!(serde_json::to_value(state).unwrap(), legacy);
+    assert!(
+        serde_json::to_value(SavedState::default())
+            .unwrap()
+            .get("pinned_folders")
+            .is_none()
+    );
 }
 
 /// An icon or color saved by a newer build reads as unset, keeping the rest

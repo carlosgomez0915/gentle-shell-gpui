@@ -52,6 +52,8 @@ pub enum ExplorerEvent {
     OpenFile(PathBuf),
     /// Show this folder of the remote machine in the tab's Files and Git.
     ShowInTab(PathBuf),
+    /// Update app-owned shortcuts without closing the picker.
+    PinnedFoldersChanged(Vec<PathBuf>),
     Close,
 }
 
@@ -68,6 +70,8 @@ struct RemoteMachine {
 pub struct ExplorerView {
     /// Folders last opened or closed as workspaces, most recent first.
     recent: Vec<PathBuf>,
+    pinned: Vec<PathBuf>,
+    pinned_scroll: UniformListScrollHandle,
     /// Shortcuts have their own cursor; they never offset directory indices.
     recent_selected: usize,
     shortcuts_focused: bool,
@@ -180,6 +184,8 @@ impl ExplorerView {
         );
         Self {
             recent,
+            pinned: Vec::new(),
+            pinned_scroll: UniformListScrollHandle::new(),
             recent_selected: 0,
             shortcuts_focused: false,
             recent_scroll: UniformListScrollHandle::new(),
@@ -200,6 +206,56 @@ impl ExplorerView {
             scroll: UniformListScrollHandle::new(),
             listing: Task::ready(()),
             _subscription: subscription,
+        }
+    }
+
+    /// Restore app-owned shortcuts without changing the starting directory.
+    pub fn with_pinned_folders(mut self, pinned: Vec<PathBuf>) -> Self {
+        self.pinned = pinned;
+        self
+    }
+
+    fn shortcut_count(&self) -> usize {
+        self.pinned.len() + self.recent.len()
+    }
+
+    fn is_pinned(&self, folder: &Path) -> bool {
+        crate::features::workspaces::find_root(
+            self.pinned.iter(),
+            &crate::features::workspaces::root_key(folder.to_path_buf()),
+        )
+        .is_some()
+    }
+
+    fn toggle_pin(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.remote.is_some() || folder.as_os_str().is_empty() {
+            return;
+        }
+        let folder = crate::features::workspaces::root_key(folder);
+        if let Some(index) = crate::features::workspaces::find_root(self.pinned.iter(), &folder) {
+            self.pinned.remove(index);
+        } else {
+            self.pinned.push(folder);
+        }
+        self.recent_selected = self
+            .recent_selected
+            .min(self.shortcut_count().saturating_sub(1));
+        if self.shortcut_count() == 0 {
+            self.shortcuts_focused = false;
+        }
+        cx.emit(ExplorerEvent::PinnedFoldersChanged(self.pinned.clone()));
+        cx.notify();
+    }
+
+    fn scroll_shortcut(&self) {
+        if self.recent_selected < self.pinned.len() {
+            self.pinned_scroll
+                .scroll_to_item(self.recent_selected, ScrollStrategy::Nearest);
+        } else {
+            self.recent_scroll.scroll_to_item(
+                self.recent_selected.saturating_sub(self.pinned.len()),
+                ScrollStrategy::Nearest,
+            );
         }
     }
 
@@ -417,8 +473,10 @@ impl ExplorerView {
     }
 
     fn selected_recent(&self) -> Option<&PathBuf> {
-        self.recent
-            .get(self.recent_selected)
+        self.pinned
+            .iter()
+            .chain(self.recent.iter())
+            .nth(self.recent_selected)
             .filter(|_| self.shortcuts_focused)
     }
 
@@ -427,13 +485,12 @@ impl ExplorerView {
     }
 
     fn toggle_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.recent.is_empty() {
+        if self.shortcut_count() == 0 {
             return;
         }
         self.shortcuts_focused = !self.shortcuts_focused;
         if self.shortcuts_focused {
-            self.recent_scroll
-                .scroll_to_item(self.recent_selected, ScrollStrategy::Nearest);
+            self.scroll_shortcut();
         } else {
             self.filter.update(cx, |state, cx| state.focus(window, cx));
         }
@@ -477,12 +534,11 @@ impl ExplorerView {
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.shortcuts_focused {
-            let len = self.recent.len() as isize;
+            let len = self.shortcut_count() as isize;
             if len > 0 {
                 self.recent_selected =
                     (self.recent_selected as isize + delta).rem_euclid(len) as usize;
-                self.recent_scroll
-                    .scroll_to_item(self.recent_selected, ScrollStrategy::Nearest);
+                self.scroll_shortcut();
                 cx.notify();
             }
             return;
@@ -608,7 +664,7 @@ impl ExplorerView {
             },
             // ⇥ completes a typed path to the folder selected.
             "tab" if self.typed.is_some() => self.complete(window, cx),
-            "tab" if !m.control && !m.platform && !m.alt && !self.recent.is_empty() => {
+            "tab" if !m.control && !m.platform && !m.alt && self.shortcut_count() > 0 => {
                 self.toggle_shortcuts(window, cx)
             }
             "s" if m.alt && !m.control && !m.platform => self.switch_tree(window, cx),
@@ -726,17 +782,20 @@ impl ExplorerView {
     }
 
     /// A list header: "Recent", or the folder shown above its entries.
-    fn render_header(&self, recent: bool, cx: &App) -> Stateful<Div> {
-        let (id, label) = if recent {
-            (
+    fn render_header(&self, section: &str, cx: &App) -> Stateful<Div> {
+        let (id, label) = match section {
+            "pinned" => (
+                "explorer-pinned-header",
+                crate::shared::language::text(cx, "explorer.pinned"),
+            ),
+            "recent" => (
                 "explorer-recent-header",
                 crate::shared::language::text(cx, "explorer.recent"),
-            )
-        } else {
-            (
+            ),
+            _ => (
                 "explorer-entries-header",
                 ui::split_path(&self.display_path(&self.dir)).1,
-            )
+            ),
         };
         h_flex()
             .id(id)
@@ -754,24 +813,40 @@ impl ExplorerView {
     }
 
     /// Recent folder `i` (also its selectable row): its name, and where it is.
-    fn render_recent(&self, i: usize, folder: &Path, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_recent(
+        &self,
+        i: usize,
+        folder: &Path,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let (parent, name) = ui::split_path(&self.display_path(folder));
         let full = SharedString::from(self.display_path(folder).display().to_string());
         let folder = folder.to_path_buf();
+        let index = if pinned { i } else { self.pinned.len() + i };
+        let id = if pinned {
+            "explorer-pinned"
+        } else {
+            "explorer-recent"
+        };
         ui::option_row(
-            ("explorer-recent", i),
-            self.shortcuts_focused && self.recent_selected == i,
+            (id, i),
+            self.shortcuts_focused && self.recent_selected == index,
         )
-        .debug_selector(move || format!("explorer-recent-{i}"))
+        .debug_selector(move || format!("{id}-{i}"))
         .h(rems(48. / 16.))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.load(folder.clone(), None, window, cx);
         }))
         .tooltip(move |window, cx| ui::tooltip(full.clone()).build(window, cx))
         .child(
-            Icon::new(IconName::FolderClock)
-                .small()
-                .text_color(ui::accent()),
+            Icon::new(if pinned {
+                IconName::Pin
+            } else {
+                IconName::FolderClock
+            })
+            .small()
+            .text_color(ui::accent()),
         )
         .child(
             v_flex()
@@ -911,7 +986,26 @@ impl ExplorerView {
                             ),
                     )
             })
-            .child(self.render_header(true, cx))
+            .when(!self.pinned.is_empty(), |rail| {
+                rail.child(self.render_header("pinned", cx)).child(
+                    uniform_list(
+                        "explorer-pinned-list",
+                        self.pinned.len(),
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .map(|i| this.render_recent(i, &this.pinned[i], true, cx))
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .h(rems(self.pinned.len().min(4) as f32 * 48. / 16.))
+                    .min_h_0()
+                    .p_2()
+                    .track_scroll(&self.pinned_scroll),
+                )
+            })
+            .when(!self.recent.is_empty(), |rail| {
+                rail.child(self.render_header("recent", cx))
+            })
             .child(
                 v_flex()
                     .relative()
@@ -923,7 +1017,7 @@ impl ExplorerView {
                             self.recent.len(),
                             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                                 range
-                                    .map(|i| this.render_recent(i, &this.recent[i], cx))
+                                    .map(|i| this.render_recent(i, &this.recent[i], false, cx))
                                     .collect::<Vec<_>>()
                             }),
                         )
@@ -1024,8 +1118,7 @@ impl Render for ExplorerView {
             // and width-only changes keep the existing scroll untouched.
             self.scroll
                 .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-            self.recent_scroll
-                .scroll_to_item(self.recent_selected, ScrollStrategy::Nearest);
+            self.scroll_shortcut();
         }
         // 208px shortcuts + 336px directory/action minimum + 32px insets,
         // scaled with text. The rail yields before the directory gets squeezed.
@@ -1168,6 +1261,7 @@ impl Render for ExplorerView {
                     .flex_none()
                     .px_4()
                     .gap_3()
+                    .debug_selector(|| "explorer-input-row".into())
                     .child(Icon::new(IconName::Search).text_color(ui::muted()))
                     .child(
                         div()
@@ -1176,7 +1270,47 @@ impl Render for ExplorerView {
                             .text_size(rems(14. / 16.))
                             .child(Input::new(&self.filter).appearance(false)),
                     )
-                    .when(compact && !self.recent.is_empty(), |row| {
+                    .when(self.remote.is_none(), |row| {
+                        let pinned = self.is_pinned(&self.dir);
+                        row.child(
+                            div()
+                                .flex_none()
+                                .when(pinned, |d| {
+                                    d.debug_selector(|| "explorer-pin-current-active".into())
+                                })
+                                .child(
+                                    ActionButton::new("explorer-pin-current")
+                                        .ghost()
+                                        .xsmall()
+                                        .flex_none()
+                                        .debug_selector(|| "explorer-pin-current".into())
+                                        .icon(Icon::new(IconName::Pin))
+                                        .tooltip(crate::shared::language::text(
+                                            cx,
+                                            if pinned {
+                                                "explorer.unpin_here"
+                                            } else {
+                                                "explorer.pin_here"
+                                            },
+                                        ))
+                                        .when(!compact, |button| {
+                                            button.label(crate::shared::language::text(
+                                                cx,
+                                                if pinned {
+                                                    "explorer.unpin_here"
+                                                } else {
+                                                    "explorer.pin_here"
+                                                },
+                                            ))
+                                        })
+                                        .text_color(if pinned { ui::accent() } else { ui::muted() })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_pin(this.dir.clone(), cx)
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(compact && self.shortcut_count() > 0, |row| {
                         row.child(
                             ActionButton::new("explorer-shortcuts-toggle")
                                 .ghost()
@@ -1206,7 +1340,7 @@ impl Render for ExplorerView {
                     .mb_3()
                     .rounded_lg()
                     .bg(ui::well())
-                    .when(!compact && !self.recent.is_empty(), |body| {
+                    .when(!compact && self.shortcut_count() > 0, |body| {
                         body.child(self.render_shortcuts(false, cx))
                     })
                     .child(
@@ -1214,7 +1348,7 @@ impl Render for ExplorerView {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .child(self.render_header(false, cx))
+                            .child(self.render_header("entries", cx))
                             .child(
                                 v_flex()
                                     .relative()
@@ -1261,7 +1395,7 @@ impl Render for ExplorerView {
                             ]
                             .into_iter()
                             .take(if remote.is_some() { 4 } else { 5 })
-                            .chain((!self.recent.is_empty()).then(|| {
+                            .chain((self.shortcut_count() > 0).then(|| {
                                 ui::hint(
                                     [ui::kbd(crate::shared::language::text(
                                         cx,

@@ -814,6 +814,71 @@ mod tests {
         });
     }
 
+    /// Pin changes must reach the workspace snapshot without dismissing the
+    /// explorer or opening a tab. Reopening the overlay restores the pin and
+    /// unpinning removes it from the next snapshot, not from recent history.
+    #[gpui::test]
+    fn explorer_folder_pins_reach_snapshots_and_survive_reopening(cx: &mut TestAppContext) {
+        let folder = Folder::new("durable-explorer-pin");
+        let root = folder.0.clone();
+        let (workspace, mut cx) = super::super::render::tests::drawn_workspace(
+            cx,
+            Space::new("Pinned project".into(), root.clone()),
+            1200.,
+            1.,
+        );
+        let before = workspace.read_with(&cx, |ws, cx| ws.snapshot(cx));
+        let go_to_fixture = |cx: &mut gpui_kit::VisualTestContext| {
+            // A saved WSL backend can start the picker at the distro home.
+            // Navigate to the temporary folder before exercising Pin here.
+            cx.run_until_parked();
+            cx.simulate_input(&root.to_string_lossy());
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        workspace.update_in(&mut cx, |ws, window, cx| ws.open_explorer(window, cx));
+        go_to_fixture(&mut cx);
+        let at = cx
+            .debug_bounds("explorer-pin-current")
+            .expect("the explorer offers Pin here")
+            .center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, cx| {
+            assert!(explorer_open(ws), "pinning must not close the explorer");
+            let snapshot = ws.snapshot(cx);
+            let json = serde_json::to_value(&snapshot).unwrap();
+            assert_eq!(json["pinned_folders"], serde_json::json!([root]));
+            assert_eq!(snapshot.workspaces, before.workspaces);
+            assert_eq!(snapshot.recent_folders, before.recent_folders);
+            assert!(ws.panes.is_empty());
+        });
+        workspace.update_in(&mut cx, |ws, window, cx| {
+            ws.close_overlay(window, cx);
+            ws.open_explorer(window, cx);
+        });
+        go_to_fixture(&mut cx);
+        assert!(cx.debug_bounds("explorer-pin-current-active").is_some());
+        assert!(cx.debug_bounds("explorer-pinned-0").is_some());
+        let at = cx.debug_bounds("explorer-pin-current").unwrap().center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, cx| {
+            assert!(explorer_open(ws));
+            let snapshot = ws.snapshot(cx);
+            assert!(
+                serde_json::to_value(&snapshot)
+                    .unwrap()
+                    .get("pinned_folders")
+                    .is_none()
+            );
+            assert_eq!(snapshot.workspaces, before.workspaces);
+            assert_eq!(snapshot.recent_folders, before.recent_folders);
+            assert!(ws.panes.is_empty());
+        });
+        assert!(cx.debug_bounds("explorer-pin-current-active").is_none());
+    }
+
     /// A launch remembers the folder it shows.
     #[gpui::test]
     fn a_launch_remembers_the_folder_it_shows(cx: &mut TestAppContext) {
