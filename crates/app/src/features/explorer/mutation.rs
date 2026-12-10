@@ -166,6 +166,7 @@ impl ExplorerView {
         Some(
             div()
                 .id("explorer-folder-editor")
+                .debug_selector(|| "explorer-folder-scrim".into())
                 .absolute()
                 .inset_0()
                 .flex()
@@ -173,7 +174,7 @@ impl ExplorerView {
                 .justify_center()
                 .p_4()
                 .occlude()
-                .bg(ui::screen_bg())
+                .bg(ui::backdrop())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(

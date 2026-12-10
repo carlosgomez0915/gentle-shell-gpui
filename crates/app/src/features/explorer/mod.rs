@@ -640,6 +640,24 @@ impl ExplorerView {
         }
     }
 
+    /// Both raw keys and the workspace's bound CloseOverlay action must
+    /// dismiss only the innermost layer, including an in-flight editor.
+    fn press_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            self.cancel_folder_edit(window, cx);
+        } else if self.menu.is_some() {
+            self.close_folder_menu(window, cx);
+        } else if self.shortcuts_focused {
+            self.toggle_shortcuts(window, cx);
+        } else if !self.filter.read(cx).value().is_empty() {
+            self.filter
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            self.refilter(None, window, cx);
+        } else {
+            cx.emit(ExplorerEvent::Close);
+        }
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // PopupMenu owns navigation, activation and Escape while focused.
         if self.menu.is_some() {
@@ -647,7 +665,7 @@ impl ExplorerView {
         }
         if self.editor.is_some() {
             match event.keystroke.key.as_str() {
-                "escape" => self.cancel_folder_edit(window, cx),
+                "escape" => self.press_escape(window, cx),
                 "enter" => self.submit_folder_edit(window, cx),
                 _ => return,
             }
@@ -674,13 +692,23 @@ impl ExplorerView {
             "n" if m.alt && !m.control && !m.platform => {
                 self.edit_folder(self.dir.clone(), false, window, cx);
             }
-            "escape" if self.shortcuts_focused => self.toggle_shortcuts(window, cx),
-            "escape" if typed => {
-                self.filter
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                self.refilter(None, window, cx);
+            "escape" => self.press_escape(window, cx),
+            "left" if m.alt && !m.control && !m.platform => {
+                if self.shortcut_count() > 0 {
+                    self.recent_selected = 0;
+                    if !self.shortcuts_focused {
+                        self.toggle_shortcuts(window, cx);
+                    } else {
+                        self.scroll_shortcut();
+                        cx.notify();
+                    }
+                }
             }
-            "escape" => cx.emit(ExplorerEvent::Close),
+            "right" if m.alt && !m.control && !m.platform => {
+                if self.shortcuts_focused {
+                    self.toggle_shortcuts(window, cx);
+                }
+            }
             "enter" if secondary => self.open_agent(cx),
             "enter" if m.alt => self.open_terminal(cx),
             "enter" | "right" if self.shortcuts_focused => {
@@ -1509,9 +1537,9 @@ impl Render for ExplorerView {
                                 ui::hint(
                                     [ui::kbd(crate::shared::language::text(
                                         cx,
-                                        "explorer.shortcuts_key",
+                                        "explorer.focus_panes_key",
                                     ))],
-                                    crate::shared::language::text(cx, "explorer.shortcuts"),
+                                    crate::shared::language::text(cx, "explorer.focus_panes"),
                                 )
                             }))
                             .chain(remote.is_none().then(|| {
@@ -1581,6 +1609,15 @@ impl Render for ExplorerView {
             .justify_center()
             .p(px(32.))
             .occlude()
+            // Bound actions dispatch before raw key listeners in the real
+            // workspace. Consume CloseOverlay here, before the workspace can
+            // discard the picker (and an editor still performing a mutation).
+            .on_action(cx.listener(
+                |this, _: &crate::features::workspace::CloseOverlay, window, cx| {
+                    this.press_escape(window, cx);
+                    cx.stop_propagation();
+                },
+            ))
             .capture_key_down(cx.listener(Self::on_key_down))
             .on_click(cx.listener(|this, _, _, cx| this.dismiss_from_backdrop(cx)))
             .children(self.render_folder_menu())
