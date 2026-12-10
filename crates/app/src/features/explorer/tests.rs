@@ -1257,6 +1257,229 @@ fn remote_folders_never_offer_or_execute_local_mutations(cx: &mut TestAppContext
     assert_eq!(events.take(), [("workspace", root.0.join("source"))]);
 }
 
+/// S6: Escape unwinds the editor before the filter and picker.
+#[gpui_kit::test]
+fn escape_cancels_folder_edit_before_clearing_filter_or_closing(cx: &mut TestAppContext) {
+    let root = temp("escape-editor");
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    std::fs::write(root.0.join("source/keep.txt"), "untouched").unwrap();
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    for key in ["alt-n", "f2"] {
+        cx.simulate_input("so");
+        cx.simulate_keystrokes(key);
+        assert!(drawn("explorer-folder-name", cx));
+        cx.simulate_input("cancelled");
+        cx.simulate_keystrokes("escape");
+        assert!(!drawn("explorer-folder-name", cx));
+        assert!(drawn("explorer", cx));
+        assert!(drawn("explorer-row-0", cx));
+        assert!(events.borrow().is_empty());
+        assert_eq!(dir(&view, cx), root.0);
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.filter.read(cx).value(), "so")
+        });
+        // Input reaches the filter again, not the cancelled editor.
+        cx.simulate_input("u");
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.filter.read(cx).value(), "sou")
+        });
+        let children: Vec<_> = std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(children, [std::ffi::OsString::from("source")]);
+        assert_eq!(
+            std::fs::read_to_string(root.0.join("source/keep.txt")).unwrap(),
+            "untouched"
+        );
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |this, cx| assert_eq!(this.filter.read(cx).value(), ""));
+        assert!(drawn("explorer", cx));
+        assert!(events.borrow().is_empty());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(events.take(), [("close", PathBuf::new())]);
+    }
+}
+
+#[gpui_kit::test]
+fn escape_closes_only_the_folder_context_menu(cx: &mut TestAppContext) {
+    let root = temp("escape-menu");
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    let (view, cx) = open(cx, root.0.clone());
+    let (events, _subscription) = opening_events(&view, cx);
+    cx.simulate_input("so");
+    cx.simulate_keystrokes("shift-f10");
+    assert!(drawn("explorer-folder-menu", cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!drawn("explorer-folder-menu", cx));
+    assert!(drawn("explorer", cx));
+    assert!(drawn("explorer-row-0", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    view.read_with(cx, |this, cx| {
+        assert_eq!(this.filter.read(cx).value(), "so")
+    });
+    assert!(events.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn escape_closes_only_the_compact_shortcuts_drawer(cx: &mut TestAppContext) {
+    let root = temp("escape-drawer");
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    let elsewhere = temp("escape-drawer-recent");
+    let (view, cx) = open_with(cx, root.0.clone(), vec![elsewhere.0.clone()]);
+    let (events, _subscription) = opening_events(&view, cx);
+    zoom(&view, 16., 560., cx);
+    cx.simulate_input("so");
+    cx.simulate_keystrokes("tab");
+    assert!(drawn("explorer-shortcuts-drawer", cx));
+    assert_eq!(opens(&view, cx), std::slice::from_ref(&elsewhere.0));
+    assert_eq!(events.take(), [("workspace", elsewhere.0.clone())]);
+    cx.simulate_keystrokes("escape");
+    assert!(!drawn("explorer-shortcuts-drawer", cx));
+    assert!(drawn("explorer", cx));
+    assert!(drawn("explorer-row-0", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert_eq!(view.read_with(cx, |this, _| this.selected), 0);
+    view.read_with(cx, |this, cx| {
+        assert_eq!(this.filter.read(cx).value(), "so")
+    });
+    assert!(events.borrow().is_empty());
+    assert_eq!(opens(&view, cx), [root.0.join("source")]);
+}
+
+#[gpui_kit::test]
+fn folder_edit_draws_a_panel_scrim_over_the_still_drawn_listing(cx: &mut TestAppContext) {
+    let root = temp("editor-scrim");
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    let (_view, cx) = open(cx, root.0.clone());
+    for key in ["alt-n", "f2"] {
+        cx.simulate_keystrokes(key);
+        assert!(drawn("explorer-folder-name", cx));
+        assert!(drawn("explorer-row-0", cx));
+        assert!(drawn("explorer-folder-scrim", cx));
+        let panel = bounds("explorer", cx);
+        let scrim = bounds("explorer-folder-scrim", cx);
+        // The scrim fills the panel inside its 1px hairline border.
+        assert!(inside(scrim, panel));
+        assert!(scrim.size.width >= panel.size.width - px(2.));
+        assert!(scrim.size.height >= panel.size.height - px(2.));
+        assert!(inside(bounds("explorer-folder-name", cx), panel));
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+/// S7: direct interaction already browses; the menu is for icon-led actions.
+#[gpui_kit::test]
+fn folder_menu_omits_browse_and_draws_an_icon_for_each_action(cx: &mut TestAppContext) {
+    let root = temp("menu-icons");
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    let (_view, cx) = open(cx, root.0.clone());
+    cx.simulate_keystrokes("shift-f10");
+    assert!(drawn("explorer-folder-menu", cx));
+    assert!(!drawn("explorer-menu-browse", cx));
+    for (action, icon) in [
+        ("explorer-menu-open-agent", "explorer-menu-open-agent-icon"),
+        (
+            "explorer-menu-open-terminal",
+            "explorer-menu-open-terminal-icon",
+        ),
+        ("explorer-menu-pin", "explorer-menu-pin-icon"),
+        ("explorer-menu-new-folder", "explorer-menu-new-folder-icon"),
+        ("explorer-menu-rename", "explorer-menu-rename-icon"),
+    ] {
+        assert!(drawn(action, cx));
+        assert!(drawn(icon, cx), "missing icon for {action}");
+    }
+}
+
+/// S8: horizontal focus changes neither browse nor displace the list cursor.
+#[gpui_kit::test]
+fn alt_arrows_move_between_recent_shortcuts_and_the_folder_selection(cx: &mut TestAppContext) {
+    let root = temp("alt-focus");
+    for name in ["a", "b", "recent"] {
+        std::fs::create_dir(root.0.join(name)).unwrap();
+    }
+    let recent = root.0.join("recent");
+    let (view, cx) = open_with(cx, root.0.clone(), vec![recent.clone()]);
+    cx.simulate_keystrokes("down");
+    assert_eq!(opens(&view, cx), [root.0.join("b")]);
+    cx.simulate_keystrokes("alt-left");
+    assert!(drawn("explorer-recent-0", cx));
+    assert_eq!(dir(&view, cx), root.0, "Alt+Left must not go to the parent");
+    assert_eq!(opens(&view, cx), std::slice::from_ref(&recent));
+    cx.simulate_keystrokes("alt-right");
+    assert_eq!(
+        dir(&view, cx),
+        root.0,
+        "Alt+Right must not browse the shortcut"
+    );
+    assert_eq!(opens(&view, cx), [root.0.join("b")]);
+    cx.simulate_keystrokes("alt-left enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), recent);
+}
+
+#[gpui_kit::test]
+fn shortcut_arrows_cross_pinned_and_recent_groups_and_enter_browses(cx: &mut TestAppContext) {
+    let root = temp("shortcut-groups");
+    for name in ["a", "b", "c", "d"] {
+        std::fs::create_dir(root.0.join(name)).unwrap();
+    }
+    let pinned_a = dunce::canonicalize(root.0.join("a")).unwrap();
+    let pinned_b = dunce::canonicalize(root.0.join("b")).unwrap();
+    let (view, cx) = open_with(cx, root.0.clone(), vec![root.0.join("c"), root.0.join("d")]);
+    cx.simulate_keystrokes("shift-f10");
+    click("explorer-menu-pin", cx);
+    cx.simulate_keystrokes("down shift-f10");
+    click("explorer-menu-pin", cx);
+    cx.simulate_keystrokes("alt-left");
+    assert!(drawn("explorer-pinned-0", cx));
+    assert!(drawn("explorer-pinned-1", cx));
+    assert!(drawn("explorer-recent-0", cx));
+    assert!(drawn("explorer-recent-1", cx));
+    assert_eq!(opens(&view, cx), std::slice::from_ref(&pinned_a));
+    for folder in [pinned_b.clone(), root.0.join("c"), root.0.join("d")] {
+        cx.simulate_keystrokes("down");
+        assert_eq!(opens(&view, cx), [folder]);
+        assert_eq!(dir(&view, cx), root.0);
+    }
+    for folder in [root.0.join("c"), pinned_b, pinned_a] {
+        cx.simulate_keystrokes("up");
+        assert_eq!(opens(&view, cx), [folder]);
+        assert_eq!(dir(&view, cx), root.0);
+    }
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), root.0.join("c"));
+}
+
+#[gpui_kit::test]
+fn alt_arrows_are_ignored_while_a_folder_editor_is_open(cx: &mut TestAppContext) {
+    let root = temp("editor-alt-focus");
+    for name in ["a", "b", "recent"] {
+        std::fs::create_dir(root.0.join(name)).unwrap();
+    }
+    let (view, cx) = open_with(cx, root.0.clone(), vec![root.0.join("recent")]);
+    cx.simulate_keystrokes("down");
+    for editor in ["alt-n", "f2"] {
+        cx.simulate_keystrokes(editor);
+        for key in ["alt-left", "alt-right"] {
+            cx.simulate_keystrokes(key);
+            assert!(drawn("explorer-folder-name", cx));
+            assert_eq!(dir(&view, cx), root.0);
+            assert_eq!(opens(&view, cx), [root.0.join("b")]);
+            view.read_with(cx, |this, _| assert!(!this.shortcuts_focused));
+        }
+        // Typing still reaches the editor, not the directory filter.
+        cx.simulate_input("edited");
+        view.read_with(cx, |this, cx| assert_eq!(this.filter.read(cx).value(), ""));
+        cx.simulate_keystrokes("escape");
+        assert!(!drawn("explorer-folder-name", cx));
+        assert_eq!(opens(&view, cx), [root.0.join("b")]);
+    }
+}
+
 /// How wide `text` draws in the crumbs' type at the window's zoom.
 fn crumb_text_width(text: &str, cx: &mut VisualTestContext) -> Pixels {
     let text = text.to_string();

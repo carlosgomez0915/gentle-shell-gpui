@@ -879,6 +879,67 @@ mod tests {
         assert!(cx.debug_bounds("explorer-pin-current-active").is_none());
     }
 
+    /// The real workspace Escape binding must cancel the inner editor,
+    /// not dismiss the picker before its raw-key handler can run.
+    #[gpui::test]
+    fn explorer_escape_cancels_folder_editor_before_closing_workspace_overlay(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = Folder::new("explorer-workspace-escape");
+        let root = folder.0.clone();
+        std::fs::create_dir(root.join("source")).unwrap();
+        std::fs::write(root.join("source/keep.txt"), "untouched").unwrap();
+        cx.update(|cx| {
+            cx.bind_keys([gpui_kit::KeyBinding::new(
+                "escape",
+                super::super::CloseOverlay,
+                Some("GentleWorkspace"),
+            )]);
+        });
+        let (workspace, mut cx) = super::super::render::tests::drawn_workspace(
+            cx,
+            Space::new("Editor project".into(), root.clone()),
+            1200.,
+            1.,
+        );
+        let before = workspace.read_with(&cx, |ws, cx| ws.snapshot(cx));
+        for key in ["alt-n", "f2"] {
+            workspace.update_in(&mut cx, |ws, window, cx| ws.open_explorer(window, cx));
+            // Like the pin test, leave any saved WSL home for the temp fixture.
+            cx.run_until_parked();
+            cx.simulate_input(&root.to_string_lossy());
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            cx.simulate_keystrokes(key);
+            assert!(cx.debug_bounds("explorer-folder-name").is_some());
+            cx.simulate_input("cancelled");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("explorer-folder-name").is_none());
+            assert!(cx.debug_bounds("explorer-row-0").is_some());
+            workspace.read_with(&cx, |ws, cx| {
+                assert!(explorer_open(ws), "Escape cancels only the editor");
+                let snapshot = ws.snapshot(cx);
+                assert_eq!(snapshot.workspaces, before.workspaces);
+                assert_eq!(snapshot.recent_folders, before.recent_folders);
+                assert_eq!(snapshot.pinned_folders, before.pinned_folders);
+                assert!(ws.panes.is_empty());
+            });
+            let children: Vec<_> = std::fs::read_dir(&root)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(children, [std::ffi::OsString::from("source")]);
+            assert_eq!(
+                std::fs::read_to_string(root.join("source/keep.txt")).unwrap(),
+                "untouched"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            workspace.read_with(&cx, |ws, _| assert!(!explorer_open(ws)));
+        }
+    }
+
     /// A launch remembers the folder it shows.
     #[gpui::test]
     fn a_launch_remembers_the_folder_it_shows(cx: &mut TestAppContext) {

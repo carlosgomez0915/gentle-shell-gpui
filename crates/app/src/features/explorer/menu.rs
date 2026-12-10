@@ -12,7 +12,6 @@ pub(super) struct FolderMenu {
 
 #[derive(Clone, Copy)]
 enum FolderAction {
-    Browse,
     Agent,
     Terminal,
     Pin,
@@ -32,7 +31,7 @@ impl ExplorerView {
         .size_full()
     }
 
-    fn close_folder_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_folder_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.filter.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
@@ -61,21 +60,18 @@ impl ExplorerView {
         let weak = cx.entity().downgrade();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let mut menu = menu.min_w(rems(220. / 16.).to_pixels(window.rem_size()));
-            for (id, key, action) in [
-                (
-                    "explorer-menu-browse",
-                    "explorer.browse_folder",
-                    FolderAction::Browse,
-                ),
+            for (id, key, action, icon) in [
                 (
                     "explorer-menu-open-agent",
                     "explorer.open_here",
                     FolderAction::Agent,
+                    IconName::Bot,
                 ),
                 (
                     "explorer-menu-open-terminal",
                     "explorer.open_terminal_here",
                     FolderAction::Terminal,
+                    IconName::Terminal,
                 ),
                 (
                     if pinned {
@@ -89,16 +85,23 @@ impl ExplorerView {
                         "explorer.pin_folder"
                     },
                     FolderAction::Pin,
+                    if pinned {
+                        IconName::PinOff
+                    } else {
+                        IconName::Pin
+                    },
                 ),
                 (
                     "explorer-menu-new-folder",
                     "explorer.new_folder_here",
                     FolderAction::NewFolder,
+                    IconName::FolderPlus,
                 ),
                 (
                     "explorer-menu-rename",
                     "explorer.rename_folder",
                     FolderAction::Rename,
+                    IconName::Pencil,
                 ),
             ] {
                 if (remote
@@ -118,16 +121,22 @@ impl ExplorerView {
                 let target = target.clone();
                 menu = menu.item(
                     PopupMenuItem::element(move |_, _| {
-                        div()
+                        h_flex()
                             .debug_selector(move || id.into())
                             .w_full()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("{id}-icon"))
+                                    .flex_none()
+                                    .child(Icon::new(icon).small().text_color(ui::muted())),
+                            )
                             .child(label.clone())
                     })
                     .on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.close_folder_menu(window, cx);
                             match action {
-                                FolderAction::Browse => this.load(target.clone(), None, window, cx),
                                 FolderAction::Agent => {
                                     cx.emit(ExplorerEvent::OpenAgent(target.clone()))
                                 }
