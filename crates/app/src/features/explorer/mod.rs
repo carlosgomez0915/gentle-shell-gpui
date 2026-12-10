@@ -42,6 +42,7 @@ use gentle_core::explorer::{
 use crate::shared::ui;
 
 mod menu;
+mod mutation;
 #[cfg(test)]
 mod tests;
 
@@ -79,6 +80,8 @@ pub struct ExplorerView {
     pinned: Vec<PathBuf>,
     pinned_scroll: UniformListScrollHandle,
     menu: Option<menu::FolderMenu>,
+    editor: Option<mutation::FolderEditor>,
+    mutation: Task<()>,
     menu_anchor: Rc<Cell<Point<Pixels>>>,
     /// Shortcuts have their own cursor; they never offset directory indices.
     recent_selected: usize,
@@ -204,6 +207,8 @@ impl ExplorerView {
             pinned: Vec::new(),
             pinned_scroll: UniformListScrollHandle::new(),
             menu: None,
+            editor: None,
+            mutation: Task::ready(()),
             menu_anchor: Rc::default(),
             recent_selected: 0,
             shortcuts_focused: false,
@@ -661,6 +666,15 @@ impl ExplorerView {
         if self.menu.is_some() {
             return;
         }
+        if self.editor.is_some() {
+            match event.keystroke.key.as_str() {
+                "escape" => self.cancel_folder_edit(window, cx),
+                "enter" => self.submit_folder_edit(window, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
         let keystroke = &event.keystroke;
         let m = keystroke.modifiers;
         let secondary = if cfg!(target_os = "macos") {
@@ -671,6 +685,16 @@ impl ExplorerView {
         let typed = !self.filter.read(cx).value().is_empty();
         match keystroke.key.as_str() {
             "f10" if m.shift => self.open_folder_menu(self.menu_anchor.get(), window, cx),
+            "f2" if !m.modified() => {
+                if (self.shortcuts_focused || self.selected_entry().is_some_and(|e| e.is_dir))
+                    && let Some(target) = self.target()
+                {
+                    self.edit_folder(target, true, window, cx);
+                }
+            }
+            "n" if m.alt && !m.control && !m.platform => {
+                self.edit_folder(self.dir.clone(), false, window, cx);
+            }
             "escape" if self.shortcuts_focused => self.toggle_shortcuts(window, cx),
             "escape" if typed => {
                 self.filter
@@ -1189,6 +1213,15 @@ fn read_dir(dir: &Path) -> std::io::Result<(Vec<Entry>, HashSet<String>)> {
     Ok((entries, repos))
 }
 
+impl ExplorerView {
+    fn dismiss_from_backdrop(&self, cx: &mut Context<Self>) {
+        // Keep the editor alive until its mutation can report the result.
+        if self.editor.is_none() {
+            cx.emit(ExplorerEvent::Close);
+        }
+    }
+}
+
 impl Render for ExplorerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.list_rem_size != window.rem_size() {
@@ -1304,6 +1337,7 @@ impl Render for ExplorerView {
 
         let panel = v_flex()
             .id("explorer")
+            .relative()
             .debug_selector(|| "explorer".into())
             .w(rems(896. / 16.))
             .h(rems(656. / 16.))
@@ -1375,6 +1409,29 @@ impl Render for ExplorerView {
                             .text_size(rems(14. / 16.))
                             .child(Input::new(&self.filter).appearance(false)),
                     )
+                    .when(self.remote.is_none() && !pick, |row| {
+                        row.child(
+                            ActionButton::new("explorer-new-folder")
+                                .ghost()
+                                .xsmall()
+                                .flex_none()
+                                .debug_selector(|| "explorer-new-folder".into())
+                                .icon(Icon::new(IconName::Plus))
+                                .tooltip(crate::shared::language::text(
+                                    cx,
+                                    "explorer.new_folder_tip",
+                                ))
+                                .when(!compact, |button| {
+                                    button.label(crate::shared::language::text(
+                                        cx,
+                                        "explorer.new_folder",
+                                    ))
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.edit_folder(this.dir.clone(), false, window, cx)
+                                })),
+                        )
+                    })
                     .when(self.remote.is_none(), |row| {
                         let pinned = self.is_pinned(&self.dir);
                         row.child(
@@ -1509,6 +1566,24 @@ impl Render for ExplorerView {
                                     crate::shared::language::text(cx, "explorer.shortcuts"),
                                 )
                             }))
+                            .chain((remote.is_none() && !pick).then(|| {
+                                ui::hint(
+                                    [ui::kbd(crate::shared::language::text(
+                                        cx,
+                                        "explorer.rename_key",
+                                    ))],
+                                    crate::shared::language::text(cx, "explorer.rename_folder"),
+                                )
+                            }))
+                            .chain((remote.is_none() && !pick).then(|| {
+                                ui::hint(
+                                    [ui::kbd(crate::shared::language::text(
+                                        cx,
+                                        "explorer.new_folder_key",
+                                    ))],
+                                    crate::shared::language::text(cx, "explorer.new_folder"),
+                                )
+                            }))
                             .chain(std::iter::once(ui::hint(
                                 [ui::kbd(crate::shared::language::text(
                                     cx,
@@ -1541,12 +1616,13 @@ impl Render for ExplorerView {
                                 if this.shortcuts_focused {
                                     this.toggle_shortcuts(window, cx);
                                 } else {
-                                    cx.emit(ExplorerEvent::Close);
+                                    this.dismiss_from_backdrop(cx);
                                 }
                             }))],
                         "close",
                     )),
-            );
+            )
+            .children(self.render_folder_editor(cx));
 
         div()
             .id("explorer-backdrop")
@@ -1558,7 +1634,7 @@ impl Render for ExplorerView {
             .p(px(32.))
             .occlude()
             .capture_key_down(cx.listener(Self::on_key_down))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::Close)))
+            .on_click(cx.listener(|this, _, _, cx| this.dismiss_from_backdrop(cx)))
             .children(self.render_folder_menu())
             .child(ui::pop_in(
                 "explorer-in",
