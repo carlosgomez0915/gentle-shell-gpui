@@ -41,6 +41,7 @@ use gentle_core::explorer::{
 
 use crate::shared::ui;
 
+mod menu;
 #[cfg(test)]
 mod tests;
 
@@ -77,6 +78,8 @@ pub struct ExplorerView {
     recent: Vec<PathBuf>,
     pinned: Vec<PathBuf>,
     pinned_scroll: UniformListScrollHandle,
+    menu: Option<menu::FolderMenu>,
+    menu_anchor: Rc<Cell<Point<Pixels>>>,
     /// Shortcuts have their own cursor; they never offset directory indices.
     recent_selected: usize,
     shortcuts_focused: bool,
@@ -200,6 +203,8 @@ impl ExplorerView {
             recent,
             pinned: Vec::new(),
             pinned_scroll: UniformListScrollHandle::new(),
+            menu: None,
+            menu_anchor: Rc::default(),
             recent_selected: 0,
             shortcuts_focused: false,
             recent_scroll: UniformListScrollHandle::new(),
@@ -652,6 +657,10 @@ impl ExplorerView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // PopupMenu owns navigation, activation and Escape while focused.
+        if self.menu.is_some() {
+            return;
+        }
         let keystroke = &event.keystroke;
         let m = keystroke.modifiers;
         let secondary = if cfg!(target_os = "macos") {
@@ -661,6 +670,7 @@ impl ExplorerView {
         };
         let typed = !self.filter.read(cx).value().is_empty();
         match keystroke.key.as_str() {
+            "f10" if m.shift => self.open_folder_menu(self.menu_anchor.get(), window, cx),
             "escape" if self.shortcuts_focused => self.toggle_shortcuts(window, cx),
             "escape" if typed => {
                 self.filter
@@ -856,6 +866,23 @@ impl ExplorerView {
         )
         .debug_selector(move || format!("{id}-{i}"))
         .h(rems(48. / 16.))
+        .relative()
+        .when(
+            self.shortcuts_focused && self.recent_selected == index,
+            |row| row.child(self.track_menu_anchor()),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                if this.pick {
+                    return;
+                }
+                this.shortcuts_focused = true;
+                this.recent_selected = index;
+                this.open_folder_menu(event.position, window, cx);
+            }),
+        )
         .on_click(cx.listener(move |this, _, window, cx| {
             this.load(folder.clone(), None, window, cx);
         }))
@@ -895,6 +922,10 @@ impl ExplorerView {
     ) -> Stateful<Div> {
         let selected = row == self.selected;
         h_flex()
+            .relative()
+            .when(selected && !self.shortcuts_focused, |row| {
+                row.child(self.track_menu_anchor())
+            })
             .id(id)
             .debug_selector(move || selector)
             .w_full()
@@ -906,6 +937,18 @@ impl ExplorerView {
             .cursor_pointer()
             .when(selected, |d| d.bg(ui::raised()))
             .when(!selected, |d| d.hover(|s| s.bg(ui::surface_hover())))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if this.pick {
+                        return;
+                    }
+                    this.shortcuts_focused = false;
+                    this.selected = row;
+                    this.open_folder_menu(event.position, window, cx);
+                }),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.shortcuts_focused = false;
                 this.selected = row;
@@ -951,6 +994,23 @@ impl ExplorerView {
                         entry.name.clone()
                     }),
             )
+            .when(entry.is_dir && !self.pick, |d| {
+                d.child(
+                    ActionButton::new(("explorer-row-actions", i))
+                        .debug_selector(move || format!("explorer-row-actions-{i}"))
+                        .ghost()
+                        .xsmall()
+                        .flex_none()
+                        .icon(Icon::new(IconName::Ellipsis))
+                        .tooltip(crate::shared::language::text(cx, "explorer.actions_tip"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.shortcuts_focused = false;
+                            this.selected = row;
+                            this.open_folder_menu(window.mouse_position(), window, cx);
+                            cx.stop_propagation();
+                        })),
+                )
+            })
             .when(repo, |d| {
                 d.child(div().text_xs().text_color(ui::muted()).child("repo"))
             })
@@ -1449,6 +1509,13 @@ impl Render for ExplorerView {
                                     crate::shared::language::text(cx, "explorer.shortcuts"),
                                 )
                             }))
+                            .chain(std::iter::once(ui::hint(
+                                [ui::kbd(crate::shared::language::text(
+                                    cx,
+                                    "explorer.actions_key",
+                                ))],
+                                crate::shared::language::text(cx, "explorer.actions"),
+                            )))
                             .chain(
                                 (remote.is_none() && matches!(self.backend, Backend::Wsl { .. }))
                                     .then(|| {
@@ -1492,6 +1559,7 @@ impl Render for ExplorerView {
             .occlude()
             .capture_key_down(cx.listener(Self::on_key_down))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::Close)))
+            .children(self.render_folder_menu())
             .child(ui::pop_in(
                 "explorer-in",
                 div()
