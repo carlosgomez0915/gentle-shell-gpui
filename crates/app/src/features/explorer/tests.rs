@@ -614,6 +614,41 @@ fn picking_rejects_pinned_right_click_menu(cx: &mut TestAppContext) {
     assert_picking_selection(&events, root.0.clone(), cx);
 }
 
+/// Picking a bot folder must not offer disk edits, even through shortcuts.
+#[gpui_kit::test]
+fn picking_hides_new_folder_and_blocks_edit_shortcuts(cx: &mut TestAppContext) {
+    let root = temp("pick-no-edits");
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    std::fs::write(root.0.join("source/keep.txt"), "untouched").unwrap();
+    let (view, cx) = open_picking(cx, &root.0, Vec::new(), Vec::new());
+    let (events, _subscription) = picking_events(&view, cx);
+    let new_folder_offered = drawn("explorer-new-folder", cx);
+    let mut unblocked_shortcuts = Vec::new();
+    for key in ["alt-n", "f2"] {
+        cx.simulate_keystrokes(key);
+        if drawn("explorer-folder-name", cx) {
+            unblocked_shortcuts.push(key);
+            // Cancel a leaked editor so both shortcuts are exercised in RED.
+            cx.simulate_keystrokes("escape");
+        }
+        assert!(events.borrow().is_empty());
+        assert_eq!(dir(&view, cx), root.0);
+    }
+    let children: Vec<_> = std::fs::read_dir(&root.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(children, [std::ffi::OsString::from("source")]);
+    assert_eq!(
+        std::fs::read_to_string(root.0.join("source/keep.txt")).unwrap(),
+        "untouched"
+    );
+    assert!(
+        !new_folder_offered && unblocked_shortcuts.is_empty(),
+        "picking offered New Folder: {new_folder_offered}; unblocked edit shortcuts: {unblocked_shortcuts:?}"
+    );
+}
+
 #[gpui_kit::test]
 fn picking_hides_directory_action_button(cx: &mut TestAppContext) {
     let root = temp("pick-button");
