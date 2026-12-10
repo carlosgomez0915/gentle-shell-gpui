@@ -479,6 +479,287 @@ fn pin_here_toggles_the_displayed_folder_in_the_input_row(cx: &mut TestAppContex
     assert!(events.borrow().is_empty());
 }
 
+/// Capture every picker result, including accidental opens and dismissal.
+fn picking_events(
+    view: &Entity<ExplorerView>,
+    cx: &mut VisualTestContext,
+) -> (OpeningEvents, gpui_kit::Subscription) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let subscription = cx.update(|_, cx| {
+        cx.subscribe(view, move |_, event: &ExplorerEvent, _| {
+            let event = match event {
+                ExplorerEvent::OpenAgent(path) => ("workspace", path.clone()),
+                ExplorerEvent::OpenTerminal(path) => ("terminal", path.clone()),
+                ExplorerEvent::OpenFile(path) => ("file", path.clone()),
+                ExplorerEvent::ShowInTab(path) => ("tab", path.clone()),
+                ExplorerEvent::Pick(path) => ("pick", path.clone()),
+                ExplorerEvent::PinnedFoldersChanged(_) => ("pins", PathBuf::new()),
+                ExplorerEvent::Close => ("close", PathBuf::new()),
+            };
+            seen.borrow_mut().push(event);
+        })
+    });
+    (events, subscription)
+}
+
+fn open_picking<'a>(
+    cx: &'a mut TestAppContext,
+    root: &Path,
+    recent: Vec<PathBuf>,
+    pinned: Vec<PathBuf>,
+) -> (Entity<ExplorerView>, &'a mut VisualTestContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ExplorerView::new(root.to_path_buf(), recent, Backend::Local, window, cx)
+            .with_pinned_folders(pinned)
+            .picking()
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn right_click(selector: &'static str, cx: &mut VisualTestContext) {
+    let at = bounds(selector, cx).center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Try both unsafe actions if a menu leaks through, so RED observes the
+/// actual emitted events rather than merely the presence of a popup.
+fn rejects_picking_menu(
+    events: &OpeningEvents,
+    cx: &mut VisualTestContext,
+    mut invoke: impl FnMut(&mut VisualTestContext),
+) {
+    let mut offered = false;
+    for action in ["explorer-menu-open-agent", "explorer-menu-open-terminal"] {
+        invoke(cx);
+        offered |= drawn("explorer-folder-menu", cx);
+        if drawn(action, cx) {
+            click(action, cx);
+        } else if drawn("explorer-folder-menu", cx) {
+            cx.simulate_keystrokes("escape");
+        }
+    }
+    assert!(
+        events.borrow().is_empty(),
+        "unexpected events: {:?}",
+        events.borrow()
+    );
+    assert!(!offered, "folder actions must not be offered while picking");
+}
+
+fn assert_picking_selection(events: &OpeningEvents, target: PathBuf, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    assert_eq!(events.take(), [("pick", target)]);
+}
+
+#[gpui_kit::test]
+fn picking_rejects_keyboard_menus_for_directory_and_shortcuts(cx: &mut TestAppContext) {
+    let root = temp("pick-keyboard");
+    let recent = temp("pick-keyboard-recent");
+    let pinned = temp("pick-keyboard-pinned");
+    std::fs::create_dir_all(root.0.join("child")).unwrap();
+    let (view, cx) = open_picking(cx, &root.0, vec![recent.0.clone()], vec![pinned.0.clone()]);
+    let (events, _subscription) = picking_events(&view, cx);
+    rejects_picking_menu(&events, cx, |cx| cx.simulate_keystrokes("shift-f10"));
+    cx.simulate_keystrokes("tab");
+    rejects_picking_menu(&events, cx, |cx| cx.simulate_keystrokes("shift-f10"));
+    cx.simulate_keystrokes("down");
+    rejects_picking_menu(&events, cx, |cx| cx.simulate_keystrokes("shift-f10"));
+    assert_eq!(dir(&view, cx), root.0);
+}
+
+#[gpui_kit::test]
+fn picking_rejects_directory_right_click_menu(cx: &mut TestAppContext) {
+    let root = temp("pick-row");
+    let recent = temp("pick-row-recent");
+    std::fs::create_dir_all(root.0.join("child")).unwrap();
+    std::fs::create_dir_all(root.0.join("other")).unwrap();
+    let (view, cx) = open_picking(cx, &root.0, vec![recent.0.clone()], Vec::new());
+    let (events, _subscription) = picking_events(&view, cx);
+    rejects_picking_menu(&events, cx, |cx| right_click(row(1), cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert_picking_selection(&events, root.0.join("child"), cx);
+    cx.simulate_keystrokes("tab");
+    rejects_picking_menu(&events, cx, |cx| right_click(row(1), cx));
+    assert_picking_selection(&events, recent.0.clone(), cx);
+}
+
+#[gpui_kit::test]
+fn picking_rejects_recent_right_click_menu(cx: &mut TestAppContext) {
+    let root = temp("pick-recent");
+    let recent = temp("pick-recent-target");
+    let (view, cx) = open_picking(cx, &root.0, vec![recent.0.clone()], Vec::new());
+    let (events, _subscription) = picking_events(&view, cx);
+    rejects_picking_menu(&events, cx, |cx| right_click("explorer-recent-0", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert_picking_selection(&events, root.0.clone(), cx);
+}
+
+#[gpui_kit::test]
+fn picking_rejects_pinned_right_click_menu(cx: &mut TestAppContext) {
+    let root = temp("pick-pinned");
+    let pinned = temp("pick-pinned-target");
+    let (view, cx) = open_picking(cx, &root.0, Vec::new(), vec![pinned.0.clone()]);
+    let (events, _subscription) = picking_events(&view, cx);
+    rejects_picking_menu(&events, cx, |cx| right_click("explorer-pinned-0", cx));
+    assert_eq!(dir(&view, cx), root.0);
+    assert_picking_selection(&events, root.0.clone(), cx);
+}
+
+/// Picking a bot folder must not offer disk edits, even through shortcuts.
+#[gpui_kit::test]
+fn picking_hides_new_folder_and_blocks_edit_shortcuts(cx: &mut TestAppContext) {
+    let root = temp("pick-no-edits");
+    std::fs::create_dir(root.0.join("source")).unwrap();
+    std::fs::write(root.0.join("source/keep.txt"), "untouched").unwrap();
+    let (view, cx) = open_picking(cx, &root.0, Vec::new(), Vec::new());
+    let (events, _subscription) = picking_events(&view, cx);
+    let new_folder_offered = drawn("explorer-new-folder", cx);
+    let mut unblocked_shortcuts = Vec::new();
+    for key in ["alt-n", "f2"] {
+        cx.simulate_keystrokes(key);
+        if drawn("explorer-folder-name", cx) {
+            unblocked_shortcuts.push(key);
+            // Cancel a leaked editor so both shortcuts are exercised in RED.
+            cx.simulate_keystrokes("escape");
+        }
+        assert!(events.borrow().is_empty());
+        assert_eq!(dir(&view, cx), root.0);
+    }
+    let children: Vec<_> = std::fs::read_dir(&root.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(children, [std::ffi::OsString::from("source")]);
+    assert_eq!(
+        std::fs::read_to_string(root.0.join("source/keep.txt")).unwrap(),
+        "untouched"
+    );
+    assert!(
+        !new_folder_offered && unblocked_shortcuts.is_empty(),
+        "picking offered New Folder: {new_folder_offered}; unblocked edit shortcuts: {unblocked_shortcuts:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn picking_hides_directory_action_button(cx: &mut TestAppContext) {
+    let root = temp("pick-button");
+    std::fs::create_dir_all(root.0.join("child")).unwrap();
+    let (view, cx) = open_picking(cx, &root.0, Vec::new(), Vec::new());
+    let (events, _subscription) = picking_events(&view, cx);
+    rejects_picking_menu(&events, cx, |cx| {
+        if drawn("explorer-row-actions-0", cx) {
+            click("explorer-row-actions-0", cx);
+        }
+    });
+    assert!(!drawn("explorer-row-actions-0", cx));
+    assert_eq!(dir(&view, cx), root.0);
+}
+
+fn remote_picking(cx: &mut TestAppContext) -> (Entity<ExplorerView>, &mut VisualTestContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ExplorerView::remote(
+            "test-machine".into(),
+            "Remote".into(),
+            Some("/srv".into()),
+            window,
+            cx,
+        )
+        .picking()
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        this.show(
+            PathBuf::from("/srv"),
+            Ok((
+                vec![
+                    gentle_core::explorer::Entry {
+                        name: "project".into(),
+                        is_dir: true,
+                    },
+                    gentle_core::explorer::Entry {
+                        name: "z-other".into(),
+                        is_dir: true,
+                    },
+                ],
+                HashSet::new(),
+            )),
+            None,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+#[gpui_kit::test]
+fn picking_rejects_remote_keyboard_menu(cx: &mut TestAppContext) {
+    let (view, cx) = remote_picking(cx);
+    let (events, _subscription) = picking_events(&view, cx);
+    rejects_picking_menu(&events, cx, |cx| cx.simulate_keystrokes("shift-f10"));
+    assert_eq!(dir(&view, cx), PathBuf::from("/srv"));
+}
+
+#[gpui_kit::test]
+fn picking_rejects_remote_right_click_menu(cx: &mut TestAppContext) {
+    let (view, cx) = remote_picking(cx);
+    let (events, _subscription) = picking_events(&view, cx);
+    rejects_picking_menu(&events, cx, |cx| right_click(row(1), cx));
+    assert_eq!(dir(&view, cx), PathBuf::from("/srv"));
+    assert_picking_selection(&events, PathBuf::from("/srv").join("project"), cx);
+}
+
+#[gpui_kit::test]
+fn picking_hides_remote_directory_action_button(cx: &mut TestAppContext) {
+    let (view, cx) = remote_picking(cx);
+    let (events, _subscription) = picking_events(&view, cx);
+    rejects_picking_menu(&events, cx, |cx| {
+        if drawn("explorer-row-actions-0", cx) {
+            click("explorer-row-actions-0", cx);
+        }
+    });
+    assert!(!drawn("explorer-row-actions-0", cx));
+}
+
+/// Existing selection actions remain usable; files and terminals never open.
+#[gpui_kit::test]
+fn picking_keeps_navigation_pinning_and_selection_without_opening(cx: &mut TestAppContext) {
+    let root = temp("pick-selection");
+    std::fs::create_dir_all(root.0.join("child")).unwrap();
+    std::fs::write(root.0.join("notes.txt"), "").unwrap();
+    let (view, cx) = open_picking(cx, &root.0, Vec::new(), Vec::new());
+    let (events, _subscription) = picking_events(&view, cx);
+    cx.simulate_keystrokes("alt-enter down enter");
+    assert!(events.borrow().is_empty());
+    assert_eq!(dir(&view, cx), root.0);
+    click("explorer-pick", cx);
+    assert_eq!(events.take(), [("pick", root.0.clone())]);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "up cmd-enter"
+    } else {
+        "up ctrl-enter"
+    });
+    assert_eq!(events.take(), [("pick", root.0.join("child"))]);
+    click("explorer-pin-current", cx);
+    assert_eq!(events.take(), [("pins", PathBuf::new())]);
+    assert!(drawn("explorer-pin-current-active", cx));
+    assert!(drawn("explorer-pinned-0", cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dir(&view, cx), root.0.join("child"));
+    assert!(events.borrow().is_empty());
+}
+
 /// Shift+F10 acts on the selected folder, even with a different recent
 /// shortcut available. Both menu open actions emit the exact child path.
 #[gpui_kit::test]
@@ -548,7 +829,8 @@ fn selected_folder_menu_toggles_a_browsable_pin(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-f10");
     click("explorer-menu-pin", cx);
     click("explorer-pinned-0", cx);
-    assert_eq!(dir(&view, cx), root.0.join("src"));
+    let expected = dunce::canonicalize(root.0.join("src")).unwrap();
+    assert_eq!(dir(&view, cx), expected);
     assert!(drawn("explorer-pin-current-active", cx));
     assert_eq!(shown(&view, cx), ["main.rs"]);
     assert!(events.borrow().is_empty());
@@ -730,7 +1012,8 @@ fn f2_renames_the_selected_folder_and_keeps_its_pin_browsable(cx: &mut TestAppCo
     assert_eq!(dir(&view, cx), root.0);
     assert!(events.borrow().is_empty());
     click("explorer-pinned-0", cx);
-    assert_eq!(dir(&view, cx), root.0.join("renamed"));
+    let expected = dunce::canonicalize(root.0.join("renamed")).unwrap();
+    assert_eq!(dir(&view, cx), expected);
     assert!(drawn("explorer-pin-current-active", cx));
     assert!(!drawn("explorer-pinned-1", cx));
     assert_eq!(shown(&view, cx), ["keep.txt"]);
@@ -766,7 +1049,8 @@ fn renaming_a_directory_link_does_not_move_the_targets_pin(cx: &mut TestAppConte
     assert!(!link.exists());
     assert!(root.0.join("renamed").is_dir());
     click("explorer-pinned-0", cx);
-    assert_eq!(dir(&view, cx), target);
+    let expected = dunce::canonicalize(target).unwrap();
+    assert_eq!(dir(&view, cx), expected);
 }
 
 #[gpui_kit::test]
@@ -1142,6 +1426,8 @@ fn shortcut_arrows_cross_pinned_and_recent_groups_and_enter_browses(cx: &mut Tes
     for name in ["a", "b", "c", "d"] {
         std::fs::create_dir(root.0.join(name)).unwrap();
     }
+    let pinned_a = dunce::canonicalize(root.0.join("a")).unwrap();
+    let pinned_b = dunce::canonicalize(root.0.join("b")).unwrap();
     let (view, cx) = open_with(cx, root.0.clone(), vec![root.0.join("c"), root.0.join("d")]);
     cx.simulate_keystrokes("shift-f10");
     click("explorer-menu-pin", cx);
@@ -1152,15 +1438,15 @@ fn shortcut_arrows_cross_pinned_and_recent_groups_and_enter_browses(cx: &mut Tes
     assert!(drawn("explorer-pinned-1", cx));
     assert!(drawn("explorer-recent-0", cx));
     assert!(drawn("explorer-recent-1", cx));
-    assert_eq!(opens(&view, cx), [root.0.join("a")]);
-    for name in ["b", "c", "d"] {
+    assert_eq!(opens(&view, cx), std::slice::from_ref(&pinned_a));
+    for folder in [pinned_b.clone(), root.0.join("c"), root.0.join("d")] {
         cx.simulate_keystrokes("down");
-        assert_eq!(opens(&view, cx), [root.0.join(name)]);
+        assert_eq!(opens(&view, cx), [folder]);
         assert_eq!(dir(&view, cx), root.0);
     }
-    for name in ["c", "b", "a"] {
+    for folder in [root.0.join("c"), pinned_b, pinned_a] {
         cx.simulate_keystrokes("up");
-        assert_eq!(opens(&view, cx), [root.0.join(name)]);
+        assert_eq!(opens(&view, cx), [folder]);
         assert_eq!(dir(&view, cx), root.0);
     }
     cx.simulate_keystrokes("down down enter");

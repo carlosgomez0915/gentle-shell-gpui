@@ -43,6 +43,10 @@ impl ExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Picking only chooses a folder; workspace actions do not belong here.
+        if self.pick {
+            return;
+        }
         // A file must not silently offer actions on its parent directory.
         if !self.shortcuts_focused && self.selected_entry().is_some_and(|entry| !entry.is_dir) {
             return;
