@@ -548,7 +548,8 @@ fn selected_folder_menu_toggles_a_browsable_pin(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-f10");
     click("explorer-menu-pin", cx);
     click("explorer-pinned-0", cx);
-    assert_eq!(dir(&view, cx), root.0.join("src"));
+    let expected = dunce::canonicalize(root.0.join("src")).unwrap();
+    assert_eq!(dir(&view, cx), expected);
     assert!(drawn("explorer-pin-current-active", cx));
     assert_eq!(shown(&view, cx), ["main.rs"]);
     assert!(events.borrow().is_empty());
